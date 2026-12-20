@@ -22,13 +22,15 @@ const fs = require('fs')
 const Parser = require('rss-parser')
 const { getAllCameras } = require('../camera-discovery/storage/saveCamera')
 const { loadSeedCameras } = require('../camera-discovery/storage/cameraSeeds')
-const { getWebcamsByBbox } = require('../services/cameras')
+const { getWebcamsByBbox, getFreeWebcamCatalog } = require('../services/cameras')
+const placeGeocoder = require('../services/placeGeocoder')
+const localFeed = require('../services/localFeed')
 const crimeRouter = require('./crime')
 const weatherRouter = require('./weather')
 const forensicsRouter = require('./forensics')
 const pinsRouter = require('./pins')
 const { searchPlaces } = require('../services/placeSearch')
-const { conflictGeoJson, gdeltGeoJson } = require('../services/conflictData')
+const { conflictGeoJson, gdeltGeoJson, allConflictGeoJson, acledConfigured } = require('../services/conflictData')
 const windyWebcamsCache = new NodeCache({ stdTTL: 90, checkperiod: 60 })
 
 const searchCache = new NodeCache({ stdTTL: 15 })
@@ -286,6 +288,77 @@ function filterByRadius(features, centerLat, centerLon, radiusKm) {
   return filtered
 }
 
+/** Add known places to news features (gazetteer and place cache; never waits on OSM). */
+async function placeTagged(payload) {
+  if (!payload || !Array.isArray(payload.features)) return payload
+  try {
+    await placeGeocoder.geotagRows(payload.features, {
+      limit: 80,
+      textOf: (feature) => {
+        const props = feature?.properties || {}
+        return `${props.title || ''} ${props.description || props.summary || ''}`.trim()
+      },
+      apply: (feature, place) => {
+        const props = feature.properties || {}
+        props.placeLabel = place.label || ''
+        props.placeConfidence = place.source === 'gazetteer' ? 'high' : 'medium'
+        props.country = props.country || place.country || ''
+        props.lat = place.lat
+        props.lon = place.lon
+        if (!feature.geometry) feature.geometry = { type: 'Point', coordinates: [place.lon, place.lat] }
+        feature.properties = props
+      },
+    })
+  } catch (_) { /* geotagging is optional */ }
+  return payload
+}
+
+/**
+ * Cache-first layer answer: fresh cache wins, a stale answer is served at once
+ * and refreshed in the background, and an upstream failure retries through
+ * singleFlight without caching the failure or an empty shell over a good answer.
+ */
+async function serveLayer(res, opts) {
+  const {
+    namespace,
+    key,
+    ttlSec,
+    staleTtlSec = apiResultCache.TTL.WEEKLY,
+    force = false,
+    loader,
+  } = opts
+  const fresh = force ? null : apiResultCache.getFresh(namespace, key)
+  if (fresh?.value) {
+    res.set('X-Layer-Cache', 'HIT')
+    return res.json({ ...fresh.value, _cached: true })
+  }
+  const stale = apiResultCache.getStale(namespace, key, staleTtlSec)
+  if (stale?.value && !force) {
+    singleFlight(`layer:${namespace}:${key}`, async () => {
+      const value = await loader()
+      if (value != null) apiResultCache.set(namespace, key, value, ttlSec)
+      return value
+    }).catch(() => {})
+    res.set('X-Layer-Cache', 'STALE')
+    return res.json({ ...stale.value, _cached: true, _stale: true })
+  }
+  try {
+    const value = await singleFlight(`layer:${namespace}:${key}`, async () => {
+      const next = await loader()
+      if (next != null) apiResultCache.set(namespace, key, next, ttlSec)
+      return next
+    })
+    res.set('X-Layer-Cache', force ? 'REFRESH' : 'MISS')
+    return res.json(value)
+  } catch (err) {
+    if (stale?.value) {
+      res.set('X-Layer-Cache', 'STALE')
+      return res.json({ ...stale.value, _cached: true, _stale: true })
+    }
+    return res.status(503).json({ error: err.message || 'The layer is not available right now.' })
+  }
+}
+
 router.get('/news', async (req, res) => {
   const t0 = Date.now()
   setHomeCacheHeaders(res)
@@ -321,7 +394,7 @@ router.get('/news', async (req, res) => {
       if (feedsDebugEnabled()) {
         console.log('[FEEDS API /news] OUTPUT', { cached: true, features: cached.features.length, ms: Date.now() - t0 })
       }
-      return res.json(attachMeta(cached))
+      return res.json(await placeTagged(attachMeta(cached)))
     }
 
     if (forceRefresh) {
@@ -329,24 +402,24 @@ router.get('/news', async (req, res) => {
       if (feedsDebugEnabled()) {
         console.log('[FEEDS API /news] OUTPUT', { cached: false, features: items?.features?.length || 0, ms: Date.now() - t0 })
       }
-      return res.json(attachMeta(items))
+      return res.json(await placeTagged(attachMeta(items)))
     }
 
     // Empty cache: return MediaStack/disk seed or empty shell IMMEDIATELY.
     // Never hold the request for a multi-second RSS rebuild — that blanked Glowie.
     if (cached && Array.isArray(cached.features)) {
-      return res.json(attachMeta(cached))
+      return res.json(await placeTagged(attachMeta(cached)))
     }
     newsService.getNews().catch((e) => console.warn('[API /news] background:', e.message))
-    return res.json(attachMeta({
+    return res.json(await placeTagged(attachMeta({
       type: 'FeatureCollection',
       features: [],
       meta: { emptyReason: 'cold-boot', refreshing: true },
-    }))
+    })))
   } catch (err) {
     console.error('[API /news]', err.message)
     const cached = newsService.getNewsCached()
-    if (cached) return res.json(cached)
+    if (cached) return res.json(await placeTagged(cached))
     res.status(500).json({ error: 'Failed to fetch news' })
   }
 })
@@ -921,10 +994,26 @@ function mapOsintXRows(rows, cutoff) {
             quotes: 0,
             views: 0,
           }
+      let lat = r.lat != null ? Number(r.lat) : (raw.lat != null ? Number(raw.lat) : null)
+      let lon = r.lon != null ? Number(r.lon) : (raw.lon != null ? Number(raw.lon) : null)
+      let placeLabel = raw.placeLabel || null
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        const place = placeGeocoder.locateNow(`${r.title || ''} ${r.description || ''}`)
+        if (place) {
+          lat = place.lat
+          lon = place.lon
+          placeLabel = place.label
+        }
+      }
+      const hasPlace = Number.isFinite(lat) && Number.isFinite(lon)
       return {
         id: r.id,
         source: 'x',
         account: raw.account || 'x',
+        lat: hasPlace ? lat : null,
+        lon: hasPlace ? lon : null,
+        placeLabel: placeLabel || null,
+        coordinates: hasPlace ? [lon, lat] : null,
         displayName: raw.displayName || raw.account || 'x',
         avatarUrl: raw.avatarUrl || null,
         verified: !!raw.verified,
@@ -1006,7 +1095,19 @@ function assembleOsintXPosts(rows, { limit, cutoff, filterMode, minRisk, minPrio
     filterLabel = 'relaxed'
   }
 
-  let posts = filtered.posts.slice(0, limit)
+  // Every creator gets at most a few posts per page, so one busy account
+  // cannot crowd out the rest of the list.
+  const CREATOR_CAP = 3
+  const capped = []
+  const perCreator = new Map()
+  for (const post of filtered.posts) {
+    const creator = String(post.account || '').toLowerCase()
+    const seen = perCreator.get(creator) || 0
+    if (seen >= CREATOR_CAP) continue
+    perCreator.set(creator, seen + 1)
+    capped.push(post)
+  }
+  let posts = capped.slice(0, limit)
   let from = 'db'
   if (posts.length === 0) {
     const mem = readOsintXLastGood()
@@ -1110,6 +1211,7 @@ router.get('/osint-x', async (req, res) => {
     res.set('X-Osint-X-Filter', assembled.filterLabel)
     res.set('X-Osint-X-Filter-Dropped', String(assembled.filterMeta?.dropped || 0))
     res.set('X-Osint-X-Window', assembled.windowMode)
+    res.set('X-Osint-X-Creator-Cap', '3')
     res.set('X-Osint-X-From', assembled.from)
     if (refreshMeta.attempted) res.set('X-Osint-X-Refresh', refreshMeta.reason || 'attempted')
     res.json(posts)
@@ -1171,44 +1273,57 @@ router.get('/cameras', async (req, res) => {
  * catalogs (Caltrans CWWP2, NYC DOT TMC) plus optional Windy Webcams v3 when
  * WINDY_API is a webcams-capable key. Do not call without a bbox.
  */
+/** Free public webcams for the whole world (the bundled phone snapshot). */
+router.get('/webcams/all', async (_req, res) => {
+  return serveLayer(res, {
+    namespace: 'layer-webcams',
+    key: 'all',
+    ttlSec: 30 * 60,
+    loader: async () => {
+      const data = await getFreeWebcamCatalog()
+      if (!data || !Array.isArray(data.features) || data.features.length === 0) {
+        throw new Error('No public webcams answered.')
+      }
+      return data
+    },
+  })
+})
+
+/** Webcams in a viewport box, cache-first per view so panning is instant. */
 router.get('/webcams', async (req, res) => {
-  try {
-    const north = req.query.maxLat != null ? Number(req.query.maxLat) : Number(req.query.north)
-    const south = req.query.minLat != null ? Number(req.query.minLat) : Number(req.query.south)
-    const east = req.query.maxLon != null ? Number(req.query.maxLon) : Number(req.query.east)
-    const west = req.query.minLon != null ? Number(req.query.minLon) : Number(req.query.west)
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 80)
-
-    if (![north, south, east, west].every((n) => Number.isFinite(n))) {
-      return res.status(400).json({
-        error: 'bbox required',
-        hint: 'Pass minLat, maxLat, minLon, maxLon (or north,south,east,west)',
-      })
-    }
-
-    const cacheKey = [
-      north.toFixed(3),
-      east.toFixed(3),
-      south.toFixed(3),
-      west.toFixed(3),
-      limit,
-    ].join(':')
-    const cached = windyWebcamsCache.get(cacheKey)
-    if (cached) {
-      res.set('X-Webcams-Cache', 'HIT')
-      return res.json(cached)
-    }
-
-    const data = await getWebcamsByBbox({ north, east, south, west, limit })
-    windyWebcamsCache.set(cacheKey, data)
-    res.set('X-Webcams-Cache', 'MISS')
-    if (data.windyConfigured) res.set('X-Webcams-Windy', 'configured')
-    else res.set('X-Webcams-Windy', 'skipped')
-    res.json(data)
-  } catch (err) {
-    console.error('[API /webcams]', err.message)
-    res.status(500).json({ error: 'Failed to fetch webcams' })
+  const north = req.query.maxLat != null ? Number(req.query.maxLat) : Number(req.query.north)
+  const south = req.query.minLat != null ? Number(req.query.minLat) : Number(req.query.south)
+  const east = req.query.maxLon != null ? Number(req.query.maxLon) : Number(req.query.east)
+  const west = req.query.minLon != null ? Number(req.query.minLon) : Number(req.query.west)
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 80)
+  if (![north, south, east, west].every((n) => Number.isFinite(n))) {
+    return res.status(400).json({
+      error: 'bbox required',
+      hint: 'Pass minLat, maxLat, minLon, maxLon (or north,south,east,west)',
+    })
   }
+  const cacheKey = [
+    north.toFixed(3),
+    east.toFixed(3),
+    south.toFixed(3),
+    west.toFixed(3),
+    limit,
+  ].join(':')
+  return serveLayer(res, {
+    namespace: 'layer-webcams-view',
+    key: cacheKey,
+    ttlSec: 5 * 60,
+    force: req.query.refresh === '1',
+    loader: async () => {
+      const data = await getWebcamsByBbox({ north, east, south, west, limit })
+      if (!data || !Array.isArray(data.features) || data.features.length === 0) {
+        throw new Error('No webcams came back for this view.')
+      }
+      if (data.windyConfigured) res.set('X-Webcams-Windy', 'configured')
+      else res.set('X-Webcams-Windy', 'skipped')
+      return data
+    },
+  })
 })
 
 router.get('/cameras/count', async (_req, res) => {
@@ -1239,14 +1354,50 @@ router.get('/seed-cameras', async (req, res) => {
   }
 })
 
-router.get('/earthquakes', async (req, res) => {
-  try {
-    const data = await safetyService.getEarthquakes(req.query)
-    res.json(data)
-  } catch (err) {
-    console.error('[API /earthquakes]', err.message)
-    res.status(500).json({ error: 'Failed to fetch earthquakes' })
+const USGS_EARTHQUAKES_URL = 'https://earthquake.usgs.gov/fdsnws/event/1/query'
+
+/** One strict USGS pull: throws on failure so a failed answer is never cached. */
+async function fetchUsgsEarthquakes(query = {}) {
+  const minmagRaw = query.minmagnitude != null ? Number(query.minmagnitude) : 2.5
+  const minmagnitude = Number.isFinite(minmagRaw) ? minmagRaw : 2.5
+  const starttime = query.starttime
+    || new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const limit = Math.min(Math.max(parseInt(query.limit, 10) || 500, 1), 2000)
+  const params = { format: 'geojson', orderby: 'time', minmagnitude, starttime }
+  if (query.endtime) params.endtime = query.endtime
+  if (query.bbox) {
+    const [w, so, e, n] = String(query.bbox).split(',').map(Number)
+    if ([w, so, e, n].every(Number.isFinite)) {
+      Object.assign(params, { minlatitude: so, maxlatitude: n, minlongitude: w, maxlongitude: e })
+    }
   }
+  const upstream = await axios.get(USGS_EARTHQUAKES_URL, { params, timeout: 12000 })
+  const features = (upstream.data?.features || []).slice(0, limit)
+  return {
+    type: 'FeatureCollection',
+    features,
+    source: 'USGS',
+    minmagnitude,
+    windowDays: 7,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+/** Earthquakes: M2.5+ last 7 days from USGS, cache-first with background refresh. */
+router.get('/earthquakes', async (req, res) => {
+  const key = JSON.stringify([
+    Number(req.query.minmagnitude ?? 2.5),
+    req.query.starttime || '7d',
+    req.query.bbox || '',
+    parseInt(req.query.limit, 10) || 500,
+  ])
+  return serveLayer(res, {
+    namespace: 'layer-earthquakes',
+    key,
+    ttlSec: 15 * 60,
+    force: req.query.refresh === '1',
+    loader: () => fetchUsgsEarthquakes(req.query),
+  })
 })
 
 const EARTHQUAKES_WIDGET_NS = 'earthquakes'
@@ -1971,6 +2122,57 @@ router.get('/conflicts/gdelt', async (_req, res) => {
   } catch (err) {
     console.warn('[API /conflicts/gdelt]', err.message)
     res.json({ type: 'FeatureCollection', features: [] })
+  }
+})
+
+/** One conflicts layer: GDELT + free Liveuamap events + ACLED when a key exists. */
+router.get('/conflicts', async (req, res) => {
+  return serveLayer(res, {
+    namespace: 'layer-conflicts',
+    key: 'all',
+    ttlSec: 30 * 60,
+    force: req.query.refresh === '1',
+    loader: async () => {
+      const data = await allConflictGeoJson()
+      if (!data || !Array.isArray(data.features)) throw new Error('Conflicts are not available.')
+      return { ...data, acled: acledConfigured(), updatedAt: new Date().toISOString() }
+    },
+  })
+})
+
+/** Local alerts for a saved area: NWS, USGS, GDACS and nearby headlines. */
+router.get('/local/alerts', async (req, res) => {
+  const lat = Number(req.query.lat)
+  const lon = Number(req.query.lon)
+  const radius = Number(req.query.radius || req.query.radiusMiles || 25)
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return res.status(400).json({ error: 'lat and lon are required' })
+  }
+  res.set('Cache-Control', 'public, max-age=120, stale-while-revalidate=600')
+  try {
+    const payload = await localFeed.localAlerts({ lat, lon, radius })
+    return res.json(payload)
+  } catch (err) {
+    console.warn('[API /local/alerts]', err.message)
+    return res.status(503).json({ ok: false, error: 'Local alerts are not available right now.', alerts: [] })
+  }
+})
+
+/** Free local news for a saved area: Google News RSS by city and nearby headlines. */
+router.get('/local/news', async (req, res) => {
+  const lat = Number(req.query.lat)
+  const lon = Number(req.query.lon)
+  const radius = Number(req.query.radius || req.query.radiusMiles || 25)
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return res.status(400).json({ error: 'lat and lon are required' })
+  }
+  res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600')
+  try {
+    const payload = await localFeed.localNews({ lat, lon, radius })
+    return res.json(payload)
+  } catch (err) {
+    console.warn('[API /local/news]', err.message)
+    return res.status(503).json({ ok: false, error: 'Local news is not available right now.', items: [] })
   }
 })
 

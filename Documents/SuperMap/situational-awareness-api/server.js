@@ -483,6 +483,15 @@ const server = app.listen(COLLECTOR_MODE ? 0 : PORT, () => {
     warmHomeCaches().catch((e) => console.warn('[home] warmup:', e.message))
   }, warmHomeDelayMs)
 
+  // Flock cameras: download the list and build the spatial index at boot, so
+  // the first map view is answered from memory instead of waiting on DeFlock.
+  setTimeout(() => {
+    require('./services/flockCameras')
+      .warmFlockCameras()
+      .then((info) => console.log('[flock] prewarmed cameras=', info.total, 'cells=', info.cells))
+      .catch((e) => console.warn('[flock] prewarm:', e.message))
+  }, 2500)
+
   // Recent Videos: warm YouTube RSS into hourly cache on boot + every hour
   setTimeout(() => {
     if (typeof newsService.warmVideoFeedsCache === 'function') {

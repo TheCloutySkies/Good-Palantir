@@ -83,13 +83,32 @@ async function getLiveuamap({ etag = null, lastModified = null } = {}) {
     },
   })
   if (res.notModified) return res
-  const feed = await parser.parseString(String(res.data || ''))
-  const items = (feed.items || []).slice(0, 40).map((item) => ({
-    title: item.title || '',
-    link: item.link || '',
-    description: item.contentSnippet || item.content || item.summary || '',
-    pubDate: item.isoDate || item.pubDate || null,
-  }))
+  const raw = String(res.data || '')
+  let items = []
+  try {
+    const feed = await parser.parseString(raw)
+    items = (feed.items || []).slice(0, 40).map((item) => ({
+      title: item.title || '',
+      link: item.link || '',
+      description: item.contentSnippet || item.content || item.summary || '',
+      pubDate: item.isoDate || item.pubDate || null,
+    }))
+  } catch (err) {
+    // The feed sometimes carries a malformed tag; read the items by hand so
+    // the conflict layer still gets them.
+    const blocks = raw.match(/<item>[\s\S]*?<\/item>/gi) || []
+    const decode = (text) => String(text || '')
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+      .replace(/\s+/g, ' ').trim()
+    items = blocks.slice(0, 40).map((block) => ({
+      title: decode((block.match(/<title>([\s\S]*?)<\/title>/i) || [])[1]),
+      link: decode((block.match(/<link>([\s\S]*?)<\/link>/i) || [])[1]),
+      description: decode((block.match(/<description>([\s\S]*?)<\/description>/i) || [])[1]),
+      pubDate: decode((block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i) || [])[1]) || null,
+    })).filter((item) => item.title || item.link)
+  }
   return { ...res, data: { items, fetchedAt: new Date().toISOString() } }
 }
 

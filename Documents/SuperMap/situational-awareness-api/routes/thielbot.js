@@ -54,9 +54,41 @@ router.post('/context', async (req, res) => {
   }
 })
 
+/** Ask ThielBot. With `stream: true` the answer arrives as NDJSON events. */
 router.post('/ask', async (req, res) => {
   const question = questionOf(req)
   if (!question) return res.status(400).json({ error: 'Ask a question first.' })
+  const wantsStream = req.body?.stream === true
+    || String(req.headers.accept || '').includes('application/x-ndjson')
+  if (wantsStream) {
+    res.status(200)
+    res.set('Content-Type', 'application/x-ndjson; charset=utf-8')
+    res.set('Cache-Control', 'no-store, no-transform')
+    res.set('X-Accel-Buffering', 'no')
+    if (typeof res.flushHeaders === 'function') res.flushHeaders()
+    let closed = false
+    const write = (event) => {
+      if (closed || res.writableEnded) return
+      try {
+        res.write(`${JSON.stringify(event)}\n`)
+      } catch (_) { closed = true }
+    }
+    res.on('close', () => { closed = true })
+    try {
+      const result = await thielbot.ask(question, {
+        client: clientOf(req),
+        includeWeb: req.body?.includeWeb !== false,
+        stream: true,
+        onEvent: write,
+      })
+      write({ type: 'done', result })
+    } catch (err) {
+      console.error('[API /thielbot/ask] stream', err.message)
+      write({ type: 'error', error: err.code === 'BAD_REQUEST' ? err.message : 'ThielBot could not answer that just now.' })
+    }
+    if (!res.writableEnded) res.end()
+    return
+  }
   try {
     const result = await thielbot.ask(question, {
       client: clientOf(req),

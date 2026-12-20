@@ -17,13 +17,24 @@ const { getDoomsdayClock } = require('./doomsdayClock')
 const { getEconomy } = require('./economy')
 const web = require('./thielbotWeb')
 const { isPersonalOrOffTopic, pickLore } = require('./thielbotLore')
-const { callCrimeModel, hasLlmConfigured } = require('./llmClient')
+const { callCrimeModel, streamCrimeModel, hasLlmConfigured } = require('./llmClient')
 
 const NAMESPACE = 'thielbot-ask'
 const PROMPT_VERSION = 'thielbot-prompt-v2'
 const CACHE_TTL_SEC = apiResultCache.TTL.HOURLY
 const MAX_QUESTION = 1000
 const MAX_SOURCES = 26
+
+/** Never let a slow optional fetch hold the whole answer. */
+function withTimeout(promise, ms, fallback = null) {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(fallback), ms)
+    }),
+  ]).finally(() => { if (timer) clearTimeout(timer) })
+}
 
 function clean(value, max = 400) {
   return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max)
@@ -311,17 +322,22 @@ async function buildContext(question, opts = {}) {
     try { return assembleHomeFromCaches() } catch (_) { return null }
   })()
 
-  let doomsday = null
-  let economy = null
+  let doomsday = home?.doomsdayClock || null
+  let economy = home?.economy || null
   let videos = []
   try {
+    // The home bootstrap already carries the clock and the economy; only ask
+    // the upstreams when it does not, with a short cap so the answer is quick.
+    const liveWaitMs = compact ? 1200 : 2800
     const [doom, econ, vid] = await Promise.all([
-      getDoomsdayClock().catch(() => null),
-      getEconomy().catch(() => null),
-      compact ? Promise.resolve([]) : newsService.getVideoFeedItems().catch(() => []),
+      doomsday ? Promise.resolve(doomsday) : withTimeout(getDoomsdayClock().catch(() => null), liveWaitMs),
+      economy ? Promise.resolve(economy) : withTimeout(getEconomy().catch(() => null), liveWaitMs),
+      compact
+        ? Promise.resolve([])
+        : withTimeout(newsService.getVideoFeedItems().catch(() => []), liveWaitMs, []),
     ])
-    doomsday = doom
-    economy = econ
+    doomsday = doomsday || doom
+    economy = economy || econ
     videos = Array.isArray(vid) ? vid.slice(0, compact ? 0 : 8) : []
   } catch (_) { /* optional */ }
 
@@ -512,10 +528,14 @@ async function buildContext(question, opts = {}) {
   let webResult = { query: q, results: [] }
   if (includeWeb) {
     try {
-      webResult = await web.searchWeb(q, {
-        limit: compact ? 3 : 5,
-        pageLimit: compact ? 0 : 2,
-      })
+      const limit = compact ? 3 : (opts.webLimit || 5)
+      const pageLimit = compact ? 0 : (opts.webPages != null ? opts.webPages : 2)
+      const webWaitMs = opts.webTimeoutMs != null ? opts.webTimeoutMs : (compact ? 2500 : 6000)
+      webResult = await withTimeout(
+        web.searchWeb(q, { limit, pageLimit }),
+        webWaitMs,
+        { query: q, results: [], error: 'Web search took too long.' },
+      )
       const rows = Array.isArray(webResult?.results) ? webResult.results : []
       const lines = []
       for (const row of rows) {
@@ -559,11 +579,122 @@ async function ask(question, opts = {}) {
     throw err
   }
   const client = opts.client && typeof opts.client === 'object' ? opts.client : null
+  const onEvent = typeof opts.onEvent === 'function' ? opts.onEvent : null
+  const includeWeb = opts.includeWeb !== false
+  const streaming = Boolean(opts.stream)
   const request = await buildContext(q, {
     client,
-    compact: false,
-    includeWeb: opts.includeWeb !== false,
+    compact: streaming,
+    includeWeb,
+    webPages: streaming ? 0 : 1,
+    webLimit: 3,
+    webTimeoutMs: streaming ? 3500 : 5000,
   })
+  if (onEvent) {
+    onEvent({
+      type: 'context',
+      blocks: (request.blocks || []).map((block) => block.title),
+      sources: request.sources || [],
+      web: request.web || { count: 0 },
+      personal: Boolean(request.personal),
+      generatedAt: request.generatedAt,
+    })
+  }
+  if (request.personal) {
+    const lore = request.lore || retrievalAnswer(q, [])
+    if (onEvent) onEvent({ type: 'delta', text: lore })
+    return {
+      ok: true,
+      question: q,
+      answer: lore,
+      provider: 'ThielBot',
+      personal: true,
+      lore: true,
+      sources: [],
+      webSources: [],
+      tokens: { prompt: 0, answer: Math.ceil(lore.length / 4) },
+      cached: false,
+      local: false,
+      generatedAt: request.generatedAt,
+    }
+  }
+  if (streaming) {
+    const streamed = await askStreaming(q, request, client, onEvent)
+    if (streamed) return streamed
+  }
+  const legacyOpts = { ...opts, includeWeb }
+  return askWithContext(q, request, client, legacyOpts)
+}
+
+/** Stream one answer: cached first, then the model token by token, then retrieval. */
+async function askStreaming(q, request, client, onEvent) {
+  const clientKey = fingerprintClient(client)
+  const key = JSON.stringify([PROMPT_VERSION, q.toLowerCase(), clientKey])
+  if (!clientKey) {
+    const cached = apiResultCache.getFresh(NAMESPACE, key)
+    if (cached?.value?.text) {
+      onEvent({ type: 'delta', text: cached.value.text })
+      return {
+        ok: true,
+        question: q,
+        answer: cached.value.text,
+        provider: cached.value.provider || 'model',
+        sources: request.sources,
+        webSources: request.sources.filter((row) => row.kind === 'web'),
+        tokens: { prompt: 0, answer: Math.ceil(cached.value.text.length / 4) },
+        cached: true,
+        local: false,
+        streamed: true,
+        generatedAt: request.generatedAt,
+      }
+    }
+  }
+  const prompt = buildPrompt(q, request.context, request.sources, true)
+  let streamedText = ''
+  let provider = 'retrieval'
+  let usedModel = false
+  try {
+    const result = await streamCrimeModel(prompt, {
+      maxTokens: 700,
+      onToken: (delta) => {
+        if (!delta) return
+        streamedText += delta
+        onEvent({ type: 'delta', text: delta })
+      },
+    })
+    if (result?.text) {
+      streamedText = result.text
+      provider = result.provider || 'model'
+      usedModel = true
+    }
+  } catch (_) { /* fall through to retrieval */ }
+  if (!streamedText) {
+    streamedText = retrievalAnswer(q, request.sources)
+    provider = 'retrieval'
+    onEvent({ type: 'delta', text: streamedText })
+  }
+  if (usedModel && !clientKey) {
+    try {
+      apiResultCache.set(NAMESPACE, key, { text: streamedText, provider }, CACHE_TTL_SEC)
+    } catch (_) { /* optional */ }
+  }
+  return {
+    ok: true,
+    question: q,
+    answer: streamedText,
+    provider,
+    sources: request.sources,
+    webSources: request.sources.filter((row) => row.kind === 'web'),
+    tokens: { prompt: Math.ceil(prompt.length / 4), answer: Math.ceil(streamedText.length / 4) },
+    cached: false,
+    local: !usedModel,
+    streamed: true,
+    generatedAt: request.generatedAt,
+  }
+}
+
+/** The non-streaming answer path over an already-built context. */
+async function askWithContext(q, request, client, opts = {}) {
   if (request.personal) {
     const lore = request.lore || retrievalAnswer(q, [])
     return {

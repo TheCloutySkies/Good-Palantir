@@ -227,7 +227,97 @@ async function callCrimeModel(prompt, { maxTokens = 700 } = {}) {
   return null
 }
 
+/** Read a Groq streaming response and hand each delta to onToken. */
+async function streamGroq(prompt, { model = GROQ_MODEL, maxTokens = 700, onToken }) {
+  if (!GROQ_API_KEY) return null
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 40 * 1000)
+  let text = ''
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${GROQ_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: maxTokens,
+        temperature: 0.2,
+        stream: true,
+      }),
+      signal: controller.signal,
+    })
+    clearTimeout(timeout)
+    if (!res.ok || !res.body) return null
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:')) continue
+        const payload = trimmed.slice(5).trim()
+        if (!payload || payload === '[DONE]') continue
+        try {
+          const parsed = JSON.parse(payload)
+          const delta = parsed?.choices?.[0]?.delta?.content
+          if (typeof delta === 'string' && delta) {
+            text += delta
+            onToken(delta)
+          }
+        } catch (_) { /* keep reading */ }
+      }
+    }
+    if (!text) return null
+    return { text: text.trim(), provider: 'groq' }
+  } catch (_) {
+    clearTimeout(timeout)
+    return text ? { text: text.trim(), provider: 'groq' } : null
+  }
+}
+
+/**
+ * Streaming answer for ThielBot: Groq streams token by token; Genkit and Ollama
+ * answer whole and are handed over in one delta. Returns { text, provider }.
+ */
+async function streamCrimeModel(prompt, { maxTokens = 700, onToken = () => {} } = {}) {
+  if (GROQ_API_KEY && canCallCrime()) {
+    const streamed = await streamGroq(prompt, { model: GROQ_MODEL, maxTokens, onToken })
+    if (streamed?.text) {
+      recordCrimeCall()
+      return streamed
+    }
+  }
+  const genkitText = await callGenkit(prompt, { maxTokens })
+  if (genkitText) {
+    onToken(genkitText)
+    return { text: genkitText, provider: 'genkit' }
+  }
+  if (GROQ_API_KEY && canCallCrime()) {
+    const backup = await callGroq(prompt, { model: GROQ_BACKUP_MODEL, maxTokens, timeoutMs: 20 * 1000 })
+    if (backup) {
+      recordCrimeCall()
+      onToken(backup)
+      return { text: backup, provider: 'groq' }
+    }
+  }
+  const ollama = await callOllama(prompt, { maxTokens, timeoutMs: GROQ_API_KEY ? 6 * 1000 : 45 * 1000 })
+  if (ollama) {
+    onToken(ollama)
+    return { text: ollama, provider: 'ollama' }
+  }
+  return null
+}
+
 module.exports = {
+  streamCrimeModel,
   hasLlmConfigured,
   hasGenkitConfigured,
   callThreatModel,

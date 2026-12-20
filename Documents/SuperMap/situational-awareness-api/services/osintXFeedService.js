@@ -24,6 +24,8 @@ const BROWSER_UA =
 let lastLiveRefreshAt = 0
 let liveRefreshInFlight = null
 const LIVE_REFRESH_COOLDOWN_MS = 90 * 1000
+/** Cursor for budgeted live pulls: every handle gets its turn. */
+let liveFeedCursor = 0
 
 /** Let Express /health and /api/* run between FxTwitter + SQLite bursts. */
 function yieldToEventLoop() {
@@ -207,7 +209,19 @@ function invalidateOmnibarAfterX() {
 
 async function fetchOsintXFeeds({ limitFeeds = 0, skipGeotag = false, preferAi = null } = {}) {
   let osintXFeeds = getOsintXFeeds()
-  if (limitFeeds > 0) osintXFeeds = osintXFeeds.slice(0, limitFeeds)
+  if (limitFeeds > 0 && osintXFeeds.length > limitFeeds) {
+    // Rotate through every configured handle, so a budgeted pull never
+    // starves the creators at the end of the list.
+    const start = liveFeedCursor % osintXFeeds.length
+    const chosen = []
+    for (let i = 0; i < limitFeeds; i += 1) {
+      chosen.push(osintXFeeds[(start + i) % osintXFeeds.length])
+    }
+    liveFeedCursor = (start + limitFeeds) % osintXFeeds.length
+    osintXFeeds = chosen
+  } else if (limitFeeds > 0) {
+    osintXFeeds = osintXFeeds.slice(0, limitFeeds)
+  }
   if (osintXFeeds.length === 0) {
     console.warn('[osint-x] No feeds configured. Add handles in Settings or user-config.json.')
     return []
@@ -534,6 +548,7 @@ function getIngestStatus() {
     liveInFlight: !!liveRefreshInFlight,
     scheduledInFlight: !!scheduledIngestInFlight,
     handleCount: getOsintXFeeds().length,
+    feedCursor: liveFeedCursor,
     intervalHintMs: 5 * 60 * 1000,
   }
 }

@@ -19,13 +19,18 @@ const ATTRIBUTION = 'DeFlock / FlockHopper (OpenStreetMap contributors)'
 const TTL_MS = 6 * 60 * 60 * 1000
 const FETCH_TIMEOUT_MS = 25000
 const MAX_BYTES = 16 * 1024 * 1024
-const CLUSTER_UNDER_ZOOM = 15
 const MAX_CLUSTERS = 2500
 const DEFAULT_LIMIT = 2000
 const MAX_LIMIT = 6000
+const INDEX_CELL = 0.05
+const VIEW_CACHE_TTL_MS = 60 * 1000
+const VIEW_CACHE_LIMIT = 80
 
-let cache = { rows: [], fetchedAt: 0, source: '' }
+let cache = { rows: [], fetchedAt: 0, source: '', indexedAt: 0 }
 let inflight = null
+/** 0.05 degree cells (~5 km) so a viewport reads only the cameras inside it. */
+let grid = null
+const viewCache = new Map()
 
 function textOf(value, max = 120) {
   return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max)
@@ -139,7 +144,9 @@ async function loadFlockCameras({ force = false } = {}) {
         const buffer = await fetchBuffer(url)
         const rows = parseCameraData(buffer)
         if (!rows.length) throw new Error('Flock data had no cameras')
-        cache = { rows, fetchedAt: Date.now(), source: url }
+        cache = { rows, fetchedAt: Date.now(), source: url, indexedAt: 0 }
+        buildIndex(rows)
+        viewCache.clear()
         return cache
       } catch (err) {
         lastError = err
@@ -153,6 +160,59 @@ async function loadFlockCameras({ force = false } = {}) {
   } finally {
     inflight = null
   }
+}
+
+function cellKey(lat, lon) {
+  return `${Math.floor(lat / INDEX_CELL)}:${Math.floor(lon / INDEX_CELL)}`
+}
+
+/** Build the spatial grid once per loaded dataset. */
+function buildIndex(rows) {
+  const next = new Map()
+  for (const row of rows) {
+    const key = cellKey(row.lat, row.lon)
+    let bucket = next.get(key)
+    if (!bucket) {
+      bucket = []
+      next.set(key, bucket)
+    }
+    bucket.push(row)
+  }
+  grid = next
+  cache.indexedAt = Date.now()
+  return grid
+}
+
+/** Rows inside a box, read from the grid when the box is a viewport. */
+function rowsInBox(rows, south, north, west, east) {
+  const wide = (north - south) > 40 || (east - west) > 80
+  if (wide || !grid) {
+    return rows.filter((row) => (
+      row.lat >= south && row.lat <= north && row.lon >= west && row.lon <= east
+    ))
+  }
+  const x0 = Math.floor(west / INDEX_CELL)
+  const x1 = Math.floor(east / INDEX_CELL)
+  const y0 = Math.floor(south / INDEX_CELL)
+  const y1 = Math.floor(north / INDEX_CELL)
+  if ((x1 - x0 + 1) * (y1 - y0 + 1) > grid.size * 2) {
+    return rows.filter((row) => (
+      row.lat >= south && row.lat <= north && row.lon >= west && row.lon <= east
+    ))
+  }
+  const out = []
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      const bucket = grid.get(`${y}:${x}`)
+      if (!bucket) continue
+      for (const row of bucket) {
+        if (row.lat >= south && row.lat <= north && row.lon >= west && row.lon <= east) {
+          out.push(row)
+        }
+      }
+    }
+  }
+  return out
 }
 
 function topValues(counts, count) {
@@ -189,6 +249,7 @@ function clustersFor(rows, zoom) {
         count: 0,
         brands: new Map(),
         operators: new Map(),
+        sample: row,
       }
       found.set(key, cluster)
     }
@@ -198,14 +259,19 @@ function clustersFor(rows, zoom) {
     if (row.brand) cluster.brands.set(row.brand, (cluster.brands.get(row.brand) || 0) + 1)
     if (row.operator) cluster.operators.set(row.operator, (cluster.operators.get(row.operator) || 0) + 1)
   }
-  let clusters = [...found.values()].map((cluster) => ({
-    id: cluster.id,
-    lat: round(cluster.lat / cluster.count, 5),
-    lon: round(cluster.lon / cluster.count, 5),
-    count: cluster.count,
-    brands: topValues(cluster.brands, 3),
-    operators: topValues(cluster.operators, 2),
-  }))
+  let clusters = [...found.values()].map((cluster) => {
+    const out = {
+      id: cluster.id,
+      lat: round(cluster.lat / cluster.count, 5),
+      lon: round(cluster.lon / cluster.count, 5),
+      count: cluster.count,
+      brands: topValues(cluster.brands, 3),
+      operators: topValues(cluster.operators, 2),
+    }
+    // A cluster of one carries its camera, so tapping it opens the camera.
+    if (cluster.count === 1 && cluster.sample) out.camera = cluster.sample
+    return out
+  })
   clusters.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id))
   let truncated = false
   if (clusters.length > MAX_CLUSTERS) {
@@ -227,36 +293,47 @@ function clampNumber(value, min, max, fallback) {
  * Under zoom 15 the box is grouped into screen-sized clusters; at zoom 15 and
  * above individual cameras come back, thinned across the box when over limit.
  */
+/** Cameras or clusters inside a box, cached per view for a minute. */
 async function flockCamerasInBox({ minLat, maxLat, minLon, maxLon, zoom, limit }) {
-  const cacheHit = cache.rows.length > 0 && Date.now() - cache.fetchedAt < TTL_MS
-  const loaded = await loadFlockCameras()
-  const rows = loaded.rows
   const south = clampNumber(minLat, -90, 90, -90)
   const north = clampNumber(maxLat, -90, 90, 90)
   const west = clampNumber(minLon, -180, 180, -180)
   const east = clampNumber(maxLon, -180, 180, 180)
   const z = Math.round(clampNumber(zoom, 0, 20, 8))
   const lim = Math.round(clampNumber(limit, 1, MAX_LIMIT, DEFAULT_LIMIT))
-  const matched = rows.filter((row) => (
-    row.lat >= Math.min(south, north)
-    && row.lat <= Math.max(south, north)
-    && row.lon >= Math.min(west, east)
-    && row.lon <= Math.max(west, east)
-  ))
-  const clustered = z < CLUSTER_UNDER_ZOOM
+  const viewKey = `${Math.min(south, north).toFixed(2)},${Math.max(south, north).toFixed(2)},${Math.min(west, east).toFixed(2)},${Math.max(west, east).toFixed(2)}:${z}:${lim}`
+  const hit = viewCache.get(viewKey)
+  if (hit && Date.now() - hit.at < VIEW_CACHE_TTL_MS && cache.rows.length) {
+    return { ...hit.value, cacheHit: true, viewCached: true }
+  }
+
+  const cacheHit = cache.rows.length > 0 && Date.now() - cache.fetchedAt < TTL_MS
+  const loaded = await loadFlockCameras()
+  const rows = loaded.rows
+  if (!grid || cache.indexedAt !== cache.fetchedAt) buildIndex(rows)
+  const loLat = Math.min(south, north)
+  const hiLat = Math.max(south, north)
+  const loLon = Math.min(west, east)
+  const hiLon = Math.max(west, east)
+  const matched = rowsInBox(rows, loLat, hiLat, loLon, hiLon)
+
+  // Clusters at every zoom. At close zooms a cluster of one carries its camera,
+  // so the map still opens a single camera with a tap.
+  const clustered = z < 16
   let cameras = []
   let clusters = []
   let truncated = false
   if (clustered) {
     const result = clustersFor(matched, z)
     clusters = result.clusters
-    truncated = result.truncated
+    truncated = result.truncated || matched.length > MAX_CLUSTERS
   } else {
+    const result = clustersFor(matched, z)
+    clusters = result.clusters
+    truncated = result.truncated || matched.length > lim
     cameras = matched.length > lim ? spreadRows(matched, lim) : matched
-    truncated = matched.length > cameras.length
   }
-  return {
-    cacheHit,
+  const value = {
     total: rows.length,
     matched: matched.length,
     returned: clustered ? clusters.length : cameras.length,
@@ -268,6 +345,43 @@ async function flockCamerasInBox({ minLat, maxLat, minLon, maxLon, zoom, limit }
     source: SOURCE,
     attribution: ATTRIBUTION,
     updatedAt: new Date(loaded.fetchedAt).toISOString(),
+  }
+  viewCache.set(viewKey, { at: Date.now(), value })
+  if (viewCache.size > VIEW_CACHE_LIMIT) {
+    const oldest = viewCache.keys().next().value
+    viewCache.delete(oldest)
+  }
+  return { cacheHit, ...value }
+}
+
+/** Load and index the camera list on boot so the first view is instant. */
+async function warmFlockCameras() {
+  try {
+    const loaded = await loadFlockCameras()
+    if (!grid || cache.indexedAt !== cache.fetchedAt) buildIndex(loaded.rows)
+    return { total: loaded.rows.length, cells: grid ? grid.size : 0 }
+  } catch (err) {
+    console.warn('[flock] warm:', err.message)
+    return { total: 0, cells: 0 }
+  }
+}
+
+/** The compact bundled snapshot for the phone: id, lat, lon, brand, operator, direction. */
+async function flockSnapshot() {
+  const loaded = await loadFlockCameras()
+  return {
+    source: SOURCE,
+    attribution: ATTRIBUTION,
+    updatedAt: new Date(loaded.fetchedAt).toISOString(),
+    total: loaded.rows.length,
+    cameras: loaded.rows.map((row) => [
+      row.id,
+      row.lat,
+      row.lon,
+      row.brand || '',
+      row.operator || '',
+      row.direction == null ? '' : row.direction,
+    ]),
   }
 }
 
@@ -298,4 +412,6 @@ module.exports = {
   flockCamerasInBox,
   getFlockStatus,
   loadFlockCameras,
+  warmFlockCameras,
+  flockSnapshot,
 }

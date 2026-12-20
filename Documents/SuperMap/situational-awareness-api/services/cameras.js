@@ -34,12 +34,18 @@ const CALTRANS_TTL_MS = 15 * 60 * 1000
 const NYC_TMC_CAMERAS_URL = 'https://webcams.nyctmc.org/api/cameras'
 const NYC_TTL_MS = 10 * 60 * 1000
 
+/** Transport for London JamCams: public traffic cameras with image and MP4 (no key). */
+const TFL_JAMCAMS_URL = 'https://api.tfl.gov.uk/Place/Type/JamCam'
+const TFL_TTL_MS = 30 * 60 * 1000
+
 const EMPTY_FC = Object.freeze({ type: 'FeatureCollection', features: [] })
 
 let caltransCache = { at: 0, byDistrict: {} }
 let nycCache = { at: 0, features: [] }
+let tflCache = { at: 0, features: [] }
 let caltransInflight = {}
 let nycInflight = null
+let tflInflight = null
 
 function windyConfigured() {
   return Boolean(windyKey())
@@ -262,6 +268,81 @@ async function loadNycCatalog() {
   return nycInflight
 }
 
+/** TfL JamCams: London traffic cameras, image and clip. */
+async function loadTflCatalog() {
+  const now = Date.now()
+  if (tflCache.features.length && now - tflCache.at < TFL_TTL_MS) return tflCache.features
+  if (tflInflight) return tflInflight
+  tflInflight = axios.get(TFL_JAMCAMS_URL, {
+    timeout: 25000,
+    headers: { Accept: 'application/json', 'User-Agent': 'SuperMap/1.0 (situational-awareness; live-webcams)' },
+  })
+    .then((res) => {
+      const rows = Array.isArray(res.data) ? res.data : []
+      const features = rows
+        .map((place) => {
+          const lat = Number(place.lat)
+          const lon = Number(place.lon)
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null
+          const props = Array.isArray(place.additionalProperties) ? place.additionalProperties : []
+          const prop = (key) => {
+            const hit = props.find((p) => p && p.key === key)
+            return hit && hit.value != null ? String(hit.value) : ''
+          }
+          if (prop('available').toLowerCase() === 'false') return null
+          const image = prop('imageUrl')
+          const video = prop('videoUrl')
+          const id = String(place.id || `tfl-${lat},${lon}`).replace(/[^a-zA-Z0-9._-]/g, '')
+          const view = prop('view')
+          return toFeature({
+            id: `tfl-${id}`,
+            title: place.commonName || 'London JamCam',
+            lat,
+            lon,
+            city: 'London',
+            region: 'Greater London',
+            country: 'United Kingdom',
+            image,
+            url: `https://www.tfl.gov.uk${place.url || ''}`,
+            playerEmbed: video || image,
+            source: 'TfL JamCams',
+          })
+        })
+        .filter(Boolean)
+      tflCache = { at: Date.now(), features }
+      return features
+    })
+    .catch((err) => {
+      console.warn('[cameras/tfl]', err.response?.status || '', err.message)
+      return tflCache.features || []
+    })
+    .finally(() => { tflInflight = null })
+  return tflInflight
+}
+
+/** Every camera in the free public catalogs, for the bundled phone snapshot. */
+async function getFreeWebcamCatalog() {
+  const districts = CALTRANS_DISTRICTS.map((d) => d.id)
+  const settled = await Promise.allSettled([
+    Promise.all(districts.map((id) => loadCaltransDistrictCached(id))).then((parts) => parts.flat()),
+    loadNycCatalog(),
+    loadTflCatalog(),
+    loadSeedFeatures(),
+  ])
+  const merged = []
+  const seen = new Set()
+  for (const result of settled) {
+    if (result.status !== 'fulfilled') continue
+    for (const feature of result.value || []) {
+      const key = feature.id || `${feature.geometry?.coordinates?.[0]},${feature.geometry?.coordinates?.[1]}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      merged.push(feature)
+    }
+  }
+  return { type: 'FeatureCollection', features: merged, total: merged.length }
+}
+
 async function loadSeedFeatures() {
   try {
     const seedPath = path.join(__dirname, '../camera-discovery/storage/seedCameras.json')
@@ -299,6 +380,11 @@ function bboxMayHitCaltrans({ north, east, south, west }) {
 function bboxMayHitNyc({ north, east, south, west }) {
   // NYC metro approx
   return !(east < -74.3 || west > -73.6 || north < 40.45 || south > 41.0)
+}
+
+function bboxMayHitTfl({ north, east, south, west }) {
+  // Greater London approx
+  return !(east < -0.6 || west > 0.4 || north < 51.2 || south > 51.8)
 }
 
 async function fetchWindyWebcams({ north, east, south, west, limit }) {
@@ -464,6 +550,16 @@ async function getWebcamsByBbox(bbox = {}) {
         }),
     )
   }
+  if (bboxMayHitTfl(bounds)) {
+    catalogJobs.push(
+      loadTflCatalog()
+        .then((all) => pushAll(filterAndLimit(all, bounds, limit), 'tfl-jamcams'))
+        .catch((err) => {
+          sourceErrors.tfl = err.message
+          sourcesTried.push('tfl-jamcams')
+        }),
+    )
+  }
   catalogJobs.push(
     loadSeedFeatures()
       .then((all) => pushAll(filterAndLimit(all, bounds, limit), 'seed'))
@@ -558,6 +654,8 @@ async function getCameras(query = {}) {
 module.exports = {
   getCameras,
   getWebcamsByBbox,
+  getFreeWebcamCatalog,
+  TFL_JAMCAMS_URL,
   windyConfigured,
   windyKey,
   WINDY_WEBCAMS_V3_BASE,

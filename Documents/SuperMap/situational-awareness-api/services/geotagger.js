@@ -1,5 +1,6 @@
 const nlp = require('compromise')
 const NodeGeocoder = require('node-geocoder')
+const placeGeocoder = require('./placeGeocoder')
 
 const geocoder = NodeGeocoder({
   provider: 'openstreetmap',
@@ -53,19 +54,22 @@ async function geocodePlace(placeName) {
  * @param {object} article - Must have at least title or contentSnippet/content
  * @returns {Promise<object>} The same article, possibly with coordinates added
  */
-async function geotagArticle(article) {
+async function geotagArticle(article, opts = {}) {
   const text = [article.title, article.contentSnippet, article.content, article.summary]
     .filter(Boolean)
     .join(' ')
-  const places = extractPlaces(text)
-  for (const place of places) {
-    const result = await geocodePlace(place)
-    if (result && result.coords) {
-      article.coordinates = result.coords
-      article.country = result.countryCode || result.country || null
-      article.confidence = 'high'
-      return article
-    }
+  if (!text.trim()) return article
+  // The local gazetteer first, then the shared place cache, then the queue.
+  const place = opts.waitMs
+    ? await placeGeocoder.locate(text, { waitMs: opts.waitMs })
+    : placeGeocoder.locateNow(text)
+  if (place) {
+    article.coordinates = [place.lon, place.lat]
+    article.lat = place.lat
+    article.lon = place.lon
+    article.country = place.country || null
+    article.placeLabel = place.label || null
+    article.confidence = place.source === 'gazetteer' ? 'high' : 'medium'
   }
   return article
 }

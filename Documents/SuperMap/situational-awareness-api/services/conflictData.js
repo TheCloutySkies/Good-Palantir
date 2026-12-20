@@ -56,7 +56,24 @@ function acledFeature(row) {
   }
 }
 
+function acledApiKey() {
+  return {
+    key: String(process.env.ACLED_API_KEY || '').trim(),
+    email: String(process.env.ACLED_EMAIL || process.env.ACLED_ACCOUNT_EMAIL || '').trim(),
+  }
+}
+
+function acledConfigured() {
+  const username = String(process.env.ACLED_USERNAME || '').trim()
+  const password = String(process.env.ACLED_PASSWORD || '').trim()
+  if (username && password) return true
+  const { key, email } = acledApiKey()
+  return Boolean(key && email)
+}
+
 async function readAcledToken() {
+  const apiKey = acledApiKey()
+  if (apiKey.key && apiKey.email) return apiKey
   const username = String(process.env.ACLED_USERNAME || '').trim()
   const password = String(process.env.ACLED_PASSWORD || '').trim()
   if (!username || !password) {
@@ -88,10 +105,12 @@ async function readAcledToken() {
 async function fetchAcledRows(token) {
   const end = new Date()
   const start = new Date(end.getTime() - 14 * 24 * 60 * 60 * 1000)
+  const legacy = token && typeof token === 'object'
   const { data, status } = await axios.get('https://acleddata.com/api/acled/read', {
     timeout: 45000,
-    headers: { Authorization: `Bearer ${token}` },
+    headers: legacy ? {} : { Authorization: `Bearer ${token}` },
     params: {
+      ...(legacy ? { key: token.key, email: token.email } : {}),
       event_date: `${dayStamp(start)}|${dayStamp(end)}`,
       event_date_where: 'BETWEEN',
       event_type: 'Battles|Explosions/Remote violence|Violence against civilians',
@@ -326,10 +345,77 @@ async function conflictGeoJson() {
   }
 }
 
+/** Free Liveuamap events, geotagged on the server from their headline place. */
+async function liveuamapGeoJson() {
+  const cached = cache.get('liveuamap-geo')
+  if (cached) return cached
+  const features = []
+  try {
+    const snapshotSources = require('./snapshotSources')
+    const placeGeocoder = require('./placeGeocoder')
+    const feed = await snapshotSources.getLiveuamap({})
+    const items = Array.isArray(feed?.data?.items) ? feed.data.items : []
+    for (const item of items.slice(0, 40)) {
+      const title = noteText(item.title || '')
+      if (!title) continue
+      const place = placeGeocoder.locateNow(`${title} ${noteText(item.description || '')}`)
+      if (!place) continue
+      const date = item.pubDate ? Date.parse(item.pubDate) : NaN
+      features.push({
+        type: 'Feature',
+        id: `liveuamap:${String(item.link || title).slice(0, 120)}`,
+        properties: {
+          kind: 'report',
+          source: 'Liveuamap',
+          title: title.slice(0, 140),
+          type: 'Conflict report',
+          place: place.label || '',
+          date: Number.isFinite(date) ? new Date(date).toISOString().slice(0, 10) : '',
+          notes: noteText(item.description || ''),
+          link: String(item.link || ''),
+        },
+        geometry: { type: 'Point', coordinates: [place.lon, place.lat] },
+      })
+    }
+  } catch (err) {
+    console.warn('[Liveuamap geo]', err.message)
+  }
+  const collection = { type: 'FeatureCollection', features }
+  cache.set('liveuamap-geo', collection, features.length ? 30 * 60 : 5 * 60)
+  return collection
+}
+
+/** One conflict layer: ACLED when a key is set, GDELT conflicts and reports, Liveuamap. */
+async function allConflictGeoJson() {
+  const [acled, gdelt, reports, liveuamap] = await Promise.all([
+    acledGeoJson().catch(() => emptyCollection()),
+    gdeltConflictGeoJson().catch(() => emptyCollection()),
+    gdeltGeoJson().catch(() => emptyCollection()),
+    liveuamapGeoJson().catch(() => emptyCollection()),
+  ])
+  const seen = new Set()
+  const features = []
+  for (const feature of [
+    ...(acled.features || []),
+    ...(gdelt.features || []),
+    ...(liveuamap.features || []),
+    ...(reports.features || []),
+  ]) {
+    const key = feature.id || `${feature.properties?.title}:${feature.geometry?.coordinates?.join(',')}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    features.push(feature)
+  }
+  return { type: 'FeatureCollection', features }
+}
+
 module.exports = {
   EMPTY,
   acledFeature,
   acledGeoJson,
+  acledConfigured,
   conflictGeoJson,
+  allConflictGeoJson,
+  liveuamapGeoJson,
   gdeltGeoJson,
 }

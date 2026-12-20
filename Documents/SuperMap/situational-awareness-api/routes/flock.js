@@ -7,7 +7,7 @@
  * Data: DeFlock / FlockHopper (OpenStreetMap contributors).
  */
 const express = require('express')
-const { flockCamerasInBox, getFlockStatus } = require('../services/flockCameras')
+const { flockCamerasInBox, getFlockStatus, flockSnapshot, warmFlockCameras } = require('../services/flockCameras')
 
 const router = express.Router()
 
@@ -28,6 +28,22 @@ router.get('/status', async (_req, res) => {
     console.error('[API /flock/status]', err.message)
     res.status(503).json({ error: 'Flock cameras are not available right now.' })
   }
+})
+
+/** Compact snapshot: every camera as [id, lat, lon, brand, operator, direction]. */
+router.get('/snapshot', async (_req, res) => {
+  try {
+    const payload = await flockSnapshot()
+    res.set('Cache-Control', 'public, max-age=1800')
+    return res.json(payload)
+  } catch (err) {
+    console.error('[API /flock/snapshot]', err.message)
+    return res.status(503).json({ error: 'Flock cameras are not available right now.' })
+  }
+})
+
+router.get('/warm', async (_req, res) => {
+  res.json(await warmFlockCameras())
 })
 
 router.get('/cameras', async (req, res) => {

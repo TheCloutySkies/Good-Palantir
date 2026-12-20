@@ -51,6 +51,10 @@ const GATE_HOURS = {
   news: 2,
   osint: 4,
   'osint-x': 2,
+  'aircraft': 0.25,
+  'webcams': 24,
+  'conflicts': 1,
+  'flock': 168,
   videos: 2,
   'threat-summary': 4,
   'keyword-tags': 6,
@@ -88,6 +92,7 @@ const REGISTRY = [
   { name: 'news', path: '/api/news?refresh=1', timeoutMs: 120000 },
   { name: 'osint', path: '/api/osint?limit=200', timeoutMs: 90000 },
   { name: 'osint-x', path: '/api/osint-x?limit=200', timeoutMs: 120000 },
+  { name: 'aircraft', path: '/api/adsb/mil', timeoutMs: 45000, optional: true },
   { name: 'videos', path: '/api/feeds/videos?refresh=1', timeoutMs: 90000 },
   { name: 'threat-summary', path: '/api/threat-summary?refresh=1&wait=1', timeoutMs: 180000 },
   { name: 'stocks', path: '/api/stocks?refresh=1', timeoutMs: 60000 },
@@ -106,6 +111,9 @@ const REGISTRY = [
   { name: 'outages-internet', path: '/api/outages/internet', timeoutMs: 60000, optional: true },
   { name: 'frontline', path: '/api/frontline', timeoutMs: 60000 },
   { name: 'liveuamap', path: '/api/liveuamap', timeoutMs: 60000, optional: true },
+  { name: 'conflicts', path: '/api/conflicts', timeoutMs: 120000, optional: true },
+  { name: 'webcams', path: '/api/webcams/all', timeoutMs: 120000, optional: true },
+  { name: 'flock', path: '/api/flock/snapshot', timeoutMs: 120000, optional: true },
   { name: 'datacenters', path: '/api/map/datacenters', timeoutMs: 90000, optional: true },
   { name: 'firms', path: '/api/map/fires', timeoutMs: 90000 },
   { name: 'utility-outages', path: '/api/utility-outages', timeoutMs: 60000 },
@@ -164,6 +172,8 @@ const SECRET_ENV = [
   'CONFIG_WRITE_TOKEN',
   'COMMUNITYGUARD_API_KEY',
   'GEMINI_API_KEY',
+  'ACLED_API_KEY',
+  'ACLED_EMAIL',
 ]
 
 function secretValues() {
