@@ -198,7 +198,7 @@ function VideoCard({ item, onExpand }) {
       <div className="feeds-video-card-thumb-wrap">
         {thumb ? (
           <span className="feeds-video-card-thumb-link">
-            <img src={thumb} alt="" className="feeds-video-card-thumb" loading="lazy" draggable={false} />
+            <img src={thumb} alt="" className="feeds-video-card-thumb" loading="lazy" draggable={false} referrerPolicy="no-referrer" />
             <span className="feeds-video-card-play-overlay" aria-hidden>▶</span>
           </span>
         ) : (

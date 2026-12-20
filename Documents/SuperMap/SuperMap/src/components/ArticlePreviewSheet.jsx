@@ -78,7 +78,7 @@ export default function ArticlePreviewSheet({
       <div className="article-preview-body">
         {img && (
           <div className="article-preview-media">
-            <img src={img} alt="" />
+            <img src={img} alt="" referrerPolicy="no-referrer" />
           </div>
         )}
         <div className="article-preview-meta">

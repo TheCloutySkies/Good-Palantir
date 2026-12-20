@@ -64,7 +64,7 @@ export default function ToolsView({ activeToolId, onToolChange, resourcesScrollR
                 src={tool?.embedUrl}
                 className="tools-view-iframe"
                 sandbox="allow-scripts allow-same-origin allow-popups allow-forms allow-modals"
-                referrerPolicy="no-referrer-when-downgrade"
+                referrerPolicy="no-referrer"
               />
             </div>
           </>

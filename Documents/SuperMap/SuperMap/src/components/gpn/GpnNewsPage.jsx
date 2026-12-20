@@ -110,7 +110,7 @@ function Thumb({ item, variant = 'lead' }) {
   const src = articleImage(item)
   return (
     <span className={`gpn-thumb gpn-thumb--${variant}`}>
-      {src ? <img src={src} alt="" loading="lazy" draggable={false} /> : <GlobeMark className="gpn-thumb-globe" />}
+      {src ? <img src={src} alt="" loading="lazy" draggable={false} referrerPolicy="no-referrer" /> : <GlobeMark className="gpn-thumb-globe" />}
     </span>
   )
 }
