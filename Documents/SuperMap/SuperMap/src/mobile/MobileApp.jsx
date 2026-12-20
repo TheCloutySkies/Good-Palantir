@@ -7,11 +7,12 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { viewFromPath, pathFromView, pathFromMode } from '../lib/appRoutes'
 import { doorTitle } from '../lib/appRegistry'
 import { visibleModes } from '../features/accounts/menuCatalog'
-import { isNativeApp } from '../lib/nativePlatform'
-import { setMobileTheme, useMobileTheme } from '../lib/mobileTheme'
+import { isAndroidNativeApp, isIosNativeApp, isNativeApp } from '../lib/nativePlatform'
+import { applyMobileLayout, setMobileTheme, useMobileTheme } from '../lib/mobileTheme'
 import { useKeyboardInset } from '../lib/viewportInset'
 import { useSheetBack } from '../lib/sheetBack'
 import { useSuperMapAccount } from '../features/accounts/SuperMapAccounts'
+import LoadingBar from '../components/LoadingBar'
 import XpIcon from '../components/xp/XpIcon'
 import { BRAND_LOGO_ALT, BRAND_LOGO_SRC } from '../constants'
 import { modeIcon } from '../components/xp/doorIcons'
@@ -35,15 +36,38 @@ import MobileSearchNative from './MobileSearchNative'
 import MobileForensicsNative from './MobileForensicsNative'
 import MobileAccount from './MobileAccount'
 import MobileAccountNative from './MobileAccountNative'
+import MobileSearch from './MobileSearch'
 import SharedCaseView from '../features/batman/SharedCaseView'
 import './mobile.css'
 import './mobile-dark.css'
 
 const ForensicsBench = lazy(() => import('../components/ForensicsView'))
+const HandoverBench = lazy(() => import('../components/HandoverView'))
+const FeedsBench = lazy(() => import('../components/FeedsView'))
+const OsintXBench = lazy(() => import('../components/OsintXView'))
+const BroadcastsBench = lazy(() => import('../components/BroadcastsView'))
 const MobileMaps = lazy(() => import('./MobileMaps'))
 
 /** The header's toggle shows the face it switches to: a sun in dark, a moon in light. */
 const THEME_GLYPH = { dark: '☼', light: '☾' }
+
+const MAP_TOOLS = [
+  { view: 'community-map', label: 'Community', path: '/maps' },
+  { view: 'osint-map', label: 'OSINT', path: '/maps/osint' },
+  { view: 'conflict-map', label: 'Conflict', path: '/maps/conflict' },
+  { view: 'explore-map', label: 'Explore', path: '/maps/explore' },
+  { view: 'geolocate-map', label: 'Geolocate', path: '/maps/geolocate' },
+  { view: 'flock-map', label: 'Flock', path: '/maps/flock' },
+  { view: 'live-webcams', label: 'Webcams', path: '/maps/webcams' },
+  { view: 'print-map', label: 'Print', path: '/maps/print' },
+]
+
+const NEWS_VIEWS = [
+  { view: 'news-feeds', label: 'GPN', path: '/news' },
+  { view: 'recent-videos', label: 'Videos', path: '/news/videos' },
+  { view: 'osint-x', label: 'X / OSINT', path: '/news/x' },
+  { view: 'broadcasts', label: 'Broadcasts', path: '/news/broadcasts' },
+]
 
 const TABS = [
   { id: 'home', label: 'Home', icon: 'dashboard', path: '/dashboard', views: ['home', 'desktop'] },
@@ -73,6 +97,7 @@ export default function MobileApp() {
   }, [location.pathname])
   const viewId = route.viewId === 'desktop' ? 'home' : route.viewId
   const tab = tabFor(viewId)
+  const atTabRoot = TABS.some((row) => row.id === tab.id && row.path === location.pathname)
   // Secondary screens (Crime, Bulletin…) have no bottom-tab home.
   const tabHighlight = ['crime', 'bulletin', 'tools', 'forensics'].includes(viewId) ? null : tab.id
   const [menu, setMenu] = useState(false)
@@ -81,14 +106,15 @@ export default function MobileApp() {
   const dark = theme === 'dark'
   const {
     user, setWorkspaceTab, openMessages, unread, nativeSignIn,
+    overlay, setOverlay, publicProfile, closePublicProfile, messengerOpen, closeMessages,
   } = useSuperMapAccount()
   useKeyboardInset()
   const handledSignIn = useRef(0)
 
-  // A signed-out Messages tap on the phone asks for the native Settings
+  // A signed-out Messages tap on the iPhone asks for the native Settings
   // sign-in. The pending Messenger opens when Settings closes.
   useEffect(() => {
-    if (!isNativeApp() || !nativeSignIn || user) return
+    if (!isIosNativeApp() || !nativeSignIn || user) return
     if (handledSignIn.current === nativeSignIn) return
     handledSignIn.current = nativeSignIn
     navigate('/settings')
@@ -100,15 +126,16 @@ export default function MobileApp() {
     if (viewId === 'settings') setWorkspaceTab('settings')
   }, [viewId, setWorkspaceTab])
 
-  // The first-run setup and the account sync live in the native shell, so the
-  // web view follows the look the phone remembers.
+  // The first-run setup and the account sync live in the iPhone native shell,
+  // so the web view follows the look the phone remembers. Android's web shell
+  // keeps its own copy in local storage.
   useEffect(() => {
-    if (!isNativeApp()) return undefined
+    if (!isIosNativeApp()) return undefined
     let alive = true
     let handle = null
     const apply = (layout) => {
       if (!alive || !layout) return
-      if (layout.theme === 'light' || layout.theme === 'dark') setMobileTheme(layout.theme)
+      applyMobileLayout(layout)
     }
     import('@capacitor/core')
       .then(({ registerPlugin }) => registerPlugin('GoodPhone').getPrefs())
@@ -149,46 +176,130 @@ export default function MobileApp() {
     }
   }, [theme])
 
+  // Android's system Back button closes the top layer first, then walks the
+  // phone stack, and only minimizes the app from the Home root.
+  useEffect(() => {
+    if (!isAndroidNativeApp()) return undefined
+    let alive = true
+    let listener = null
+    const onBack = () => {
+      if (!alive) return
+      if (menu) {
+        closeMenu()
+        return
+      }
+      if (publicProfile) {
+        closePublicProfile()
+        return
+      }
+      if (overlay) {
+        setOverlay(null)
+        return
+      }
+      if (messengerOpen) {
+        closeMessages()
+        return
+      }
+      if (!atTabRoot) {
+        navigate(-1)
+        return
+      }
+      if (tab.id !== 'home') {
+        navigate('/dashboard')
+        return
+      }
+      import('@capacitor/app')
+        .then(({ App }) => App.minimizeApp())
+        .catch(() => {})
+    }
+    import('@capacitor/app')
+      .then(({ App }) => App.addListener('backButton', onBack))
+      .then((handle) => {
+        if (!alive) handle.remove()
+        else listener = handle
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+      if (listener) listener.remove()
+    }
+  }, [atTabRoot, closeMenu, closePublicProfile, closeMessages, menu, messengerOpen, navigate, overlay, publicProfile, setOverlay, tab.id])
+
   const title = useMemo(() => {
     if (viewId === 'home') return 'Good Palantir'
     if (BATMAN_VIEW_IDS.includes(viewId)) return doorTitle(viewId)
     const mode = visibleModes().find((row) => row.id.toLowerCase() === viewId)
     return mode?.label || {
       'community-map': 'Maps',
-      'osint-map': 'Maps',
+      'osint-map': 'OSINT map',
+      'conflict-map': 'Conflict map',
+      'explore-map': 'Explore map',
+      'geolocate-map': 'Geolocate map',
+      'flock-map': 'Flock cameras',
+      'live-webcams': 'Live webcams',
+      'print-map': 'Print map',
       'news-feeds': 'GPN',
       'recent-videos': 'Recent videos',
       'osint-x': 'X / OSINT',
       broadcasts: 'Broadcasts',
       'search-results': 'Search',
+      handover: 'Handover',
       accounts: 'Settings',
       settings: 'Settings',
       forensics: 'Media Forensics',
     }[viewId] || 'Good Palantir'
   }, [viewId])
 
-  const atTabRoot = TABS.some((row) => row.id === tab.id && row.path === location.pathname)
-
   function screen() {
-    if (isNativeApp() && viewId === 'thielbot') return <MobileThielBotNative />
-    if (isNativeApp() && viewId === 'handover') return <MobileHandoverNative />
-    if (isNativeApp() && viewId === 'search-results') return <MobileSearchNative />
-    if (isNativeApp() && tab.id === 'news') return <MobileNewsNative />
-    if (isNativeApp() && tab.id === 'maps') return <MobileMapsNative />
-    if (isNativeApp() && viewId === 'crime') return <MobileCrimeNative />
-    if (isNativeApp() && viewId === 'bulletin') return <MobileBulletinNative />
-    if (isNativeApp() && viewId === 'forensics') return <MobileForensicsNative />
+    if (isIosNativeApp() && viewId === 'thielbot') return <MobileThielBotNative />
+    if (isIosNativeApp() && viewId === 'handover') return <MobileHandoverNative />
+    if (isIosNativeApp() && viewId === 'search-results') return <MobileSearchNative />
+    if (isIosNativeApp() && tab.id === 'news') return <MobileNewsNative />
+    if (isIosNativeApp() && tab.id === 'maps') return <MobileMapsNative />
+    if (isIosNativeApp() && viewId === 'crime') return <MobileCrimeNative />
+    if (isIosNativeApp() && viewId === 'bulletin') return <MobileBulletinNative />
+    if (isIosNativeApp() && viewId === 'forensics') return <MobileForensicsNative />
+
+    if (viewId === 'search-results') return <MobileSearch />
+    if (viewId === 'handover') {
+      return (
+        <div className="mob-embed mob-embed--handover">
+          <HandoverBench />
+        </div>
+      )
+    }
     if (viewId === 'crime') return <MobileCrime />
     if (viewId === 'bulletin') return <MobileBulletin />
-    if (viewId === 'tools') return isNativeApp() ? <MobileToolsNative /> : <MobileTools />
+    if (viewId === 'tools') return isIosNativeApp() ? <MobileToolsNative /> : <MobileTools />
     if (viewId === 'forensics') return <div className="mob-bench mob-bench--dark"><ForensicsBench /></div>
-    if (viewId === 'news-feeds' || viewId === 'recent-videos') return <MobileNews />
-    if (tab.id === 'maps') return <MobileMaps />
-    if (tab.id === 'cases') {
-      return isNativeApp() ? <MobileBatmanNative view={viewId} /> : <MobileBatman view={viewId} />
+    if (viewId === 'news-feeds') return <MobileNews />
+    if (viewId === 'recent-videos') {
+      return (
+        <div className="mob-embed">
+          <FeedsBench title="Recent Videos" activeView="recent-videos" />
+        </div>
+      )
     }
-    if (tab.id === 'account') return isNativeApp() ? <MobileAccountNative /> : <MobileAccount />
-    if (isNativeApp()) return <MobileHomeNative />
+    if (viewId === 'osint-x') {
+      return (
+        <div className="mob-embed">
+          <OsintXBench />
+        </div>
+      )
+    }
+    if (viewId === 'broadcasts') {
+      return (
+        <div className="mob-embed mob-embed--scroll">
+          <BroadcastsBench />
+        </div>
+      )
+    }
+    if (tab.id === 'maps') return <MobileMaps viewId={viewId} />
+    if (tab.id === 'cases') {
+      return isIosNativeApp() ? <MobileBatmanNative view={viewId} /> : <MobileBatman view={viewId} />
+    }
+    if (tab.id === 'account') return isIosNativeApp() ? <MobileAccountNative /> : <MobileAccount />
+    if (isIosNativeApp()) return <MobileHomeNative />
     return <MobileHome onOpen={(path) => navigate(path)} />
   }
 
@@ -242,8 +353,24 @@ export default function MobileApp() {
         <button type="button" className="mob-menu-btn" aria-label="All screens" aria-expanded={menu} onClick={() => setMenu((open) => !open)}>⋯</button>
       </header>
 
+      {tab.id === 'maps' || tab.id === 'news' ? (
+        <nav className="mob-chips mob-subnav" aria-label={tab.id === 'maps' ? 'Map views' : 'News views'}>
+          {(tab.id === 'maps' ? MAP_TOOLS : NEWS_VIEWS).map((row) => (
+            <button
+              key={row.view}
+              type="button"
+              className={`mob-chip${row.view === viewId ? ' is-on' : ''}`}
+              aria-current={row.view === viewId ? 'page' : undefined}
+              onClick={() => navigate(row.path)}
+            >
+              {row.label}
+            </button>
+          ))}
+        </nav>
+      ) : null}
+
       <main className="mob-body" key={viewId}>
-        <Suspense fallback={<div className="mob-stack"><p className="mob-card-text">Opening…</p></div>}>
+        <Suspense fallback={<div className="mob-stack mob-load-card"><LoadingBar label="Opening…" /></div>}>
           {screen()}
         </Suspense>
       </main>

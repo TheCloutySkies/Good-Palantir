@@ -1,0 +1,68 @@
+/* The XP-style loading bar: a small window of lit blocks marching left to
+   right, with the GP mark beside it. Every face (light, dark, phone, desktop)
+   draws from the same tokens. */
+
+.gp-load {
+  --gp-load-on: var(--mob-accent, var(--y2k-accent, #0a84ff));
+  --gp-load-off: color-mix(in srgb, var(--gp-load-on) 14%, transparent);
+  display: inline-flex;
+  flex-direction: column;
+  gap: 7px;
+  max-width: 100%;
+  min-width: 132px;
+}
+.gp-load--compact { min-width: 96px; gap: 0; }
+
+.gp-load-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.gp-load-mark {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+.gp-load-label {
+  font: 600 13px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, sans-serif;
+  color: var(--mob-dim, var(--y2k-text-muted, #6c6c70));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gp-load-track {
+  display: flex;
+  gap: 3px;
+  width: 100%;
+  min-width: 120px;
+  height: 11px;
+}
+.gp-load--compact .gp-load-track { min-width: 88px; height: 9px; }
+
+.gp-load-block {
+  flex: 1 1 0;
+  min-width: 6px;
+  border-radius: 1.5px;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  background: var(--gp-load-off);
+  animation: gp-load-march 1.45s linear infinite;
+  animation-delay: calc(var(--gp-load-i) * 0.11s);
+}
+
+@keyframes gp-load-march {
+  0%, 100% { background: var(--gp-load-off); }
+  12%, 42% { background: var(--gp-load-on); }
+  55% { background: var(--gp-load-off); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gp-load-block {
+    animation: none;
+  }
+  .gp-load-block:nth-child(-n + 5) {
+    background: var(--gp-load-on);
+  }
+}

@@ -22,6 +22,7 @@ import {
   signOut,
   updateProfile,
 } from 'firebase/auth'
+import LoadingBar from '../../components/LoadingBar'
 import {
   collection,
   deleteDoc,
@@ -37,7 +38,7 @@ import {
   where,
 } from 'firebase/firestore'
 import { firebaseReady, getAccountsFirebase } from './firebaseClient'
-import { isNativeApp } from '../../lib/nativePlatform'
+import { isAndroidNativeApp, isIosNativeApp, isNativeApp } from '../../lib/nativePlatform'
 import { readVaultLock, setVaultUnlocked } from './vaultLock'
 import { accountHandle, accountNumber, personHandle, personNumber } from './accountIdentity'
 import { getModeVisibility, setModeVisibility } from './menuCatalog'
@@ -133,6 +134,12 @@ function sortVault(items) {
 
 function friendlyAuthError(error) {
   const code = error?.code || ''
+  const message = String(error?.message || '')
+  if (/WILL_BE_OVERRIDDEN|DEVELOPER_ERROR|28444|CREDENTIAL_NOT_AVAILABLE|configuration|not initialized/i.test(`${code} ${message}`)) {
+    if (isAndroidNativeApp()) {
+      return 'Google sign-in is not configured for this Android build. Use email or continue anonymously.'
+    }
+  }
   if (code.includes('invalid-credential') || code.includes('wrong-password')) return 'Email or password is incorrect.'
   if (code.includes('user-not-found')) return 'No account exists for that email.'
   if (code.includes('email-already-in-use')) return 'That email is already registered.'
@@ -648,13 +655,14 @@ export function AccountsProvider({ children }) {
 
   /**
    * A visitor who is signed out and asks for Messages is sent to the native
-   * Settings sign-in on the phone, not to the web sign-in card. The address
+   * Settings sign-in on the iPhone, not to the web sign-in card. The address
    * prompts the phone shell to open Settings; after sign-in the pending
-   * Messenger opens once Settings closes.
+   * Messenger opens once Settings closes. Android has no SwiftUI Settings, so
+   * it opens the web sign-in card over the phone shell.
    */
   const requestSignIn = useCallback(() => {
     setPendingMessages(true)
-    if (isNativeApp()) {
+    if (isIosNativeApp()) {
       setOverlay(null)
       setNativeSettingsOpen(true)
       setNativeSignIn((count) => count + 1)
@@ -683,9 +691,9 @@ export function AccountsProvider({ children }) {
 
   useEffect(() => {
     if (!user || !pendingMessages) return undefined
-    // On the phone the Messenger waits for the native Settings screen to close,
+    // On the iPhone the Messenger waits for the native Settings screen to close,
     // so it never opens on top of the sign-in controls.
-    if (isNativeApp() && nativeSettingsOpen) return undefined
+    if (isIosNativeApp() && nativeSettingsOpen) return undefined
     const timer = setTimeout(() => {
       setPendingMessages(false)
       setOverlay(null)
@@ -1178,6 +1186,7 @@ export function AuthPanel({ onClose, initialMode = 'signin' }) {
         <button type="submit" className="sm-primary-btn" disabled={busy}>
           {busy ? 'Working…' : creating ? 'Create account' : 'Sign in'}
         </button>
+        {busy ? <div className="mob-signin-busy"><LoadingBar label="Signing in…" compact /></div> : null}
         <button type="button" className="sm-auth-switch" onClick={() => switchMode(creating ? 'signin' : 'signup')}>
           {creating ? 'Already have an account? Sign in' : 'New here? Create an account'}
         </button>

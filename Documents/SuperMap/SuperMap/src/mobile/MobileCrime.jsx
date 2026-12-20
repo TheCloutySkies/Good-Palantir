@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { getApiBase } from '../lib/homeBootstrap'
 import { useSheetBack } from '../lib/sheetBack'
+import LoadingBar from '../components/LoadingBar'
 
 const API_BASE = getApiBase()
 
@@ -122,7 +123,7 @@ export default function MobileCrime() {
       <section className="mob-card">
         <p className="mob-card-kicker">National {n2024?.year || 'snapshot'}</p>
         {loading ? (
-          <p className="mob-card-text">Reading the crime data…</p>
+          <div className="mob-load-card"><LoadingBar label="Reading the crime data…" /></div>
         ) : stats ? (
           <div className="mob-stats">
             <div className="mob-stat">

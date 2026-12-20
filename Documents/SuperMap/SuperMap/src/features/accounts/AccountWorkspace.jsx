@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import LookControls from '../../components/LookControls'
+import OfflineAreasPanel from '../../components/OfflineAreasPanel'
 import { useNavigate } from 'react-router-dom'
 import { useSuperMapAccount } from './SuperMapAccounts'
 import ItemMenu from './ItemMenu'
@@ -606,6 +608,21 @@ function SettingsPanel() {
               {mode.icon} {mode.label}
             </label>
           ))}
+        </div>
+      </details>
+
+      <details className="sm-settings-group">
+        <summary>Look</summary>
+        <div className="sm-settings-body">
+          <LookControls heading="Accent, mode and text size" />
+          <p className="sm-local-note">The look carries to the phone app and the web pages on this device.</p>
+        </div>
+      </details>
+
+      <details className="sm-settings-group">
+        <summary>Offline areas and local alerts</summary>
+        <div className="sm-settings-body">
+          <OfflineAreasPanel />
         </div>
       </details>
 

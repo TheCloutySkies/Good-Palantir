@@ -7,27 +7,35 @@ import { personHandle, personTitle } from './accountIdentity'
 import { MAX_MEDIA_BYTES } from './chatMedia'
 import { mediaReady } from './firebaseClient'
 import { ago, countdownText, presenceLabel, presenceValue, when } from './messageBits'
+import { palsOf } from './pals'
 import {
+  acceptConversationRequest,
   clearTyping,
   conversationId,
+  createGroupConversation,
+  createPublicRoom,
+  declineConversationRequest,
   DISAPPEAR_CHOICES,
   disappearLabel,
+  joinPublicRoom,
   loadUserProfile,
   markConversationRead,
   openDirectConversation,
   recountUnread,
   searchDiscoverableUsers,
-  sendDirectMessage,
+  sendConversationMessage,
   setConversationBox,
   setConversationTimer,
   setTyping,
   subscribeConversations,
   subscribeMessages,
+  subscribePublicRooms,
   subscribeTyping,
+  toggleReaction,
   TYPING_LIVE_MS,
 } from './socialData'
 import { raiseError } from '../../lib/xpErrors'
-import { isNativeApp } from '../../lib/nativePlatform'
+import { isIosNativeApp } from '../../lib/nativePlatform'
 import MobileMessengerNative from '../../mobile/MobileMessengerNative'
 import './msn.css'
 
@@ -288,13 +296,49 @@ export default function MsnMessenger() {
   const [shake, setShake] = useState(false)
   const [listState, setListState] = useState('normal')
   const [chatState, setChatState] = useState('normal')
+  const [rooms, setRooms] = useState([])
+  const [tab, setTab] = useState('chats')
+  const [panel, setPanel] = useState(null)
+  const [groupName, setGroupName] = useState('')
+  const [groupEmoji, setGroupEmoji] = useState('👥')
+  const [groupPicked, setGroupPicked] = useState([])
+  const [roomName, setRoomName] = useState('')
+  const [roomDesc, setRoomDesc] = useState('')
+  const [roomEmoji, setRoomEmoji] = useState('🌐')
+  const [file, setFile] = useState(null)
+  const [voice, setVoice] = useState(null)
+  const [recording, setRecording] = useState(false)
+  const [chatSearch, setChatSearch] = useState('')
+  const [showChatSearch, setShowChatSearch] = useState(false)
+  const [reactFor, setReactFor] = useState(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [readReceipts, setReadReceipts] = useState(() => {
+    try { return window.localStorage.getItem('supermap.messenger.readReceipts') !== '0' } catch { return true }
+  })
+  const [typingOn, setTypingOn] = useState(() => {
+    try { return window.localStorage.getItem('supermap.messenger.typing') !== '0' } catch { return true }
+  })
 
   const photoRef = useRef(null)
+  const fileRef = useRef(null)
+  const voiceRecorderRef = useRef(null)
+  const voiceChunksRef = useRef([])
+  const voiceStartedRef = useRef(0)
   const logRef = useRef(null)
   const composerRef = useRef(null)
   const now = useNow(1000)
 
   useEffect(() => subscribeConversations(user?.uid, setConversations), [user?.uid])
+  useEffect(() => subscribePublicRooms(setRooms), [])
+  useEffect(() => {
+    try { window.localStorage.setItem('supermap.messenger.readReceipts', readReceipts ? '1' : '0') } catch { /* private mode */ }
+  }, [readReceipts])
+  useEffect(() => {
+    try { window.localStorage.setItem('supermap.messenger.typing', typingOn ? '1' : '0') } catch { /* private mode */ }
+  }, [typingOn])
+  useEffect(() => () => {
+    try { voiceRecorderRef.current?.stop?.() } catch { /* not recording */ }
+  }, [])
 
   useEffect(() => {
     if (!messageDraft?.uid || !user?.uid) return undefined
@@ -369,28 +413,52 @@ export default function MsnMessenger() {
     recountUnread(activeId).catch(() => {})
   }, [activeId, user?.uid, messages.length])
 
-  const active = conversations.find((row) => row.id === activeId) || null
-  const partnerId = active?.memberUids?.find((id) => id !== user?.uid) || activePerson?.uid || null
-  const partner = (partnerId && active?.members?.[partnerId]) || (activePerson?.uid === partnerId ? activePerson : null)
+  const active = conversations.find((row) => row.id === activeId)
+    || rooms.find((row) => row.id === activeId)
+    || null
+  const activeKind = ['group', 'room'].includes(active?.kind) ? active.kind : 'dm'
+  const isDirect = activeKind === 'dm'
+  const partnerId = isDirect ? (active?.memberUids?.find((id) => id !== user?.uid) || activePerson?.uid || null) : null
+  const partner = isDirect
+    ? ((partnerId && active?.members?.[partnerId]) || (activePerson?.uid === partnerId ? activePerson : null))
+    : (active ? { uid: active.id, displayName: active.name || (activeKind === 'room' ? 'Public room' : 'Group chat'), emoji: active.emoji || (activeKind === 'room' ? '🌐' : '👥'), handle: activeKind === 'room' ? 'Public room' : `${active.memberUids?.length || 0} members`, bulletinTagline: active.description || '', presence: 'online' } : null)
   const other = partner
-    ? { uid: partnerId, displayName: partner.displayName || 'Anonymous', emoji: partner.emoji || '◈', handle: personHandle({ ...partner, uid: partnerId }) }
-    : null
+    ? {
+      uid: isDirect ? partnerId : active.id,
+      displayName: partner.displayName || 'Anonymous',
+      emoji: partner.emoji || '◈',
+      handle: isDirect ? personHandle({ ...partner, uid: partnerId }) : (partner.handle || ''),
+      kind: activeKind,
+    }
+    : (active && !isDirect ? { uid: active.id, displayName: active.name || 'Chat', emoji: active.emoji || '👥', handle: '', kind: activeKind } : null)
+  const chatTitle = isDirect ? (other ? personTitle(other) : '') : (active?.name || 'Chat')
 
   const knownIds = new Set(conversations.map((row) => row.id))
-  const inbox = conversations.filter((row) => (row.box?.[user?.uid] || 'inbox') !== 'archived' && row.box?.[user?.uid] !== 'deleted')
+  const inboxAll = conversations.filter((row) => (row.box?.[user?.uid] || 'inbox') !== 'archived' && row.box?.[user?.uid] !== 'deleted')
+  const inbox = inboxAll.filter((row) => row.requests?.[user?.uid] !== true)
+  const requestRows = inboxAll.filter((row) => row.requests?.[user?.uid] === true)
   const archived = conversations.filter((row) => row.box?.[user?.uid] === 'archived')
-  const liveMessages = messages.filter((message) => !message.expiresAtMs || message.expiresAtMs > Date.now())
+  const liveMessages = messages
+    .filter((message) => !message.expiresAtMs || message.expiresAtMs > Date.now())
+    .filter((message) => {
+      const needle = chatSearch.trim().toLowerCase()
+      if (!needle) return true
+      return `${message.body || ''} ${message.senderName || ''} ${message.media?.name || ''} ${message.item?.title || ''}`.toLowerCase().includes(needle)
+    })
 
+  const palUids = useMemo(() => (user ? palsOf(user).filter((id) => id && id !== user.uid) : []), [user])
   const contactUids = useMemo(
-    () => [...new Set([...inbox, ...archived]
-      .map((row) => row.memberUids?.find((uid) => uid !== user?.uid))
-      .filter(Boolean))],
-    [inbox, archived, user?.uid],
+    () => [...new Set([
+      ...inboxAll, ...archived, ...rooms,
+    ].flatMap((row) => (row.memberUids || [])).filter((id) => id && id !== user?.uid))],
+    [inboxAll, archived, rooms, user?.uid],
   )
-  const profiles = useProfiles(contactUids)
+  const profiles = useProfiles(useMemo(() => [...new Set([...contactUids, ...palUids])], [contactUids, palUids]))
   const myProfile = useProfiles([user?.uid || ''])[user?.uid] || user || null
-  const contactProfile = other ? (profiles[other.uid] || active?.members?.[other.uid] || other) : null
-  const contactPresence = presenceValue(contactProfile?.presence)
+  const contactProfile = isDirect
+    ? (other ? (profiles[other.uid] || active?.members?.[other.uid] || other) : null)
+    : (active ? { displayName: active.name || 'Chat', emoji: active.emoji || '👥', presence: 'online', bulletinTagline: active.description || '' } : null)
+  const contactPresence = isDirect ? presenceValue(contactProfile?.presence) : 'online'
   const contactTagline = String(contactProfile?.bulletinTagline || '').trim()
   const tagline = taglineDraft ?? (user?.bulletinTagline || '')
   const presence = presenceValue(user?.presence)
@@ -447,6 +515,8 @@ export default function MsnMessenger() {
     setFind('')
     setPeople([])
     clearPhoto()
+    setFile(null)
+    setVoice(null)
     if (id !== pickedId) setMessages([])
     await openDirectConversation({ from: user, to: next }).catch(() => {})
     composerRef.current?.focus()
@@ -463,23 +533,180 @@ export default function MsnMessenger() {
     setChatState('normal')
   }
 
+  function openRow(row) {
+    if (!row?.id || !user?.uid) return
+    setSendError('')
+    if (!['group', 'room'].includes(row.kind)) {
+      const targetId = row.memberUids?.find((id) => id !== user.uid) || null
+      const dep = row.members?.[targetId] || {}
+      const profile = profiles[targetId] || dep
+      setActivePerson({
+        uid: targetId,
+        displayName: profile.displayName || 'Anonymous',
+        emoji: profile.emoji || '◈',
+        handle: profile.handle || personHandle({ uid: targetId }),
+      })
+    } else {
+      setActivePerson(null)
+    }
+    setPickedId(row.id)
+    setPanel(null)
+    setAddOpen(false)
+    clearPhoto()
+    setFile(null)
+    setVoice(null)
+    if (fileRef.current) fileRef.current.value = ''
+  }
+
   async function onSend(event) {
     event.preventDefault()
-    if (!other) return
+    if (!other || !user?.uid) return
     const expiresInMs = Number(burst) || Number(active?.disappearMs) || 0
     await clearTyping(activeId, user.uid).catch(() => {})
-    const result = await sendDirectMessage({ from: user, to: other, body: text, photo, expiresInMs })
+    let conversation
+    if (active) {
+      conversation = { ...active, id: activeId || active.id }
+    } else if (isDirect && other.uid) {
+      conversation = {
+        id: conversationId(user.uid, other.uid),
+        kind: 'dm',
+        name: other.displayName,
+        memberUids: [user.uid, other.uid].sort(),
+        members: [],
+      }
+    }
+    if (!conversation) return
+    const targetUid = isDirect ? other.uid : null
+    const isPal = targetUid ? palsOf(user).includes(targetUid) : true
+    const request = Boolean(isDirect && targetUid && !isPal && active?.requests?.[targetUid] !== false)
+    const result = await sendConversationMessage({
+      from: user,
+      conversation,
+      body: text,
+      photo: photo || null,
+      file: file || null,
+      voice,
+      expiresInMs,
+      request,
+    })
     if (result.ok) {
       setText('')
       setPhoto(null)
+      setFile(null)
+      setVoice(null)
       setPhotoError('')
       setSendError('')
       setPickedId(result.id)
       if (photoRef.current) photoRef.current.value = ''
+      if (fileRef.current) fileRef.current.value = ''
     } else {
       setSendError(result.error || 'Could not send')
       raiseError('Message not sent', result.error || 'The message did not go through.')
     }
+  }
+
+  function pickFile(event) {
+    const next = event.target.files?.[0] || null
+    setFile(null)
+    setPhotoError('')
+    if (!next) return
+    if (next.size > MAX_MEDIA_BYTES) {
+      setPhotoError(`Keep attachments under ${Math.round(MAX_MEDIA_BYTES / 1048576)} MB.`)
+      event.target.value = ''
+      return
+    }
+    setFile(next)
+  }
+
+  async function toggleVoice() {
+    if (recording) {
+      try { voiceRecorderRef.current?.stop?.() } catch { /* already stopped */ }
+      return
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setPhotoError('Voice notes need a browser with a microphone.')
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const recorder = new MediaRecorder(stream)
+      voiceChunksRef.current = []
+      voiceStartedRef.current = Date.now()
+      recorder.ondataavailable = (event) => { if (event.data && event.data.size) voiceChunksRef.current.push(event.data) }
+      recorder.onstop = () => {
+        const blob = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        stream.getTracks().forEach((track) => track.stop())
+        setRecording(false)
+        if (!blob.size) return
+        const note = new File([blob], 'Voice note.webm', { type: blob.type || 'audio/webm' })
+        note.durationMs = Date.now() - voiceStartedRef.current
+        setVoice(note)
+      }
+      voiceRecorderRef.current = recorder
+      recorder.start()
+      setRecording(true)
+      setPhotoError('')
+    } catch {
+      setPhotoError('Allow the microphone to record a voice note.')
+    }
+  }
+
+  async function react(messageId, emoji) {
+    if (!activeId || !user?.uid) return
+    setReactFor(null)
+    const result = await toggleReaction(activeId, messageId, emoji, user.uid)
+    if (!result?.ok) setSendError(result?.error || 'Could not react.')
+  }
+
+  async function acceptRequest(id) {
+    await acceptConversationRequest(id, user.uid).catch(() => {})
+  }
+
+  async function declineRequest(id) {
+    await declineConversationRequest(id, user.uid).catch(() => {})
+  }
+
+  async function openRoom(room) {
+    if (!room?.id || !user?.uid) return
+    const joined = Array.isArray(room.memberUids) && room.memberUids.includes(user.uid)
+    if (!joined) {
+      const result = await joinPublicRoom(room.id, user).catch(() => ({ ok: false }))
+      if (!result?.ok) {
+        setSendError(result?.error || 'Could not join that room.')
+        return
+      }
+    }
+    openRow(room)
+  }
+
+  async function makeGroup() {
+    const members = groupPicked.map((id) => {
+      const profile = profiles[id] || {}
+      return { uid: id, displayName: profile.displayName || 'Anonymous', emoji: profile.emoji || '◈', handle: profile.handle || personHandle({ uid: id }) }
+    })
+    const result = await createGroupConversation({ from: user, members, name: groupName, emoji: groupEmoji })
+    if (!result?.ok) {
+      setSendError(result?.error || 'Could not make that group.')
+      return
+    }
+    setPanel(null)
+    setGroupName('')
+    setGroupPicked([])
+    setPickedId(result.id)
+    setActivePerson(null)
+  }
+
+  async function makeRoom() {
+    const result = await createPublicRoom({ from: user, name: roomName, description: roomDesc, emoji: roomEmoji })
+    if (!result?.ok) {
+      setSendError(result?.error || 'Could not make that room.')
+      return
+    }
+    setPanel(null)
+    setRoomName('')
+    setRoomDesc('')
+    setPickedId(result.id)
+    setActivePerson(null)
   }
 
   function clearPhoto() {
@@ -513,7 +740,7 @@ export default function MsnMessenger() {
 
   function onComposerChange(event) {
     setText(event.target.value)
-    if (event.target.value.trim()) setTyping(activeId, user.uid).catch(() => {})
+    if (typingOn && event.target.value.trim()) setTyping(activeId, user.uid).catch(() => {})
   }
 
   function onComposerBlur() {
@@ -544,7 +771,7 @@ export default function MsnMessenger() {
   }
 
   const typingNames = typingUids.length
-    ? typingUids.map((row) => active?.members?.[row.uid]?.displayName || 'Someone')
+    ? typingUids.map((row) => active?.members?.[row.uid]?.displayName || profiles[row.uid]?.displayName || 'Someone')
     : []
 
   const start = useMemo(() => {
@@ -592,7 +819,12 @@ export default function MsnMessenger() {
       id: 'tools',
       label: 'Tools',
       items: [
-        { label: 'Attach a photo', disabled: !other || !mediaReady, onSelect: () => photoRef.current?.click() },
+        { label: 'Attach a photo or file', disabled: !other || !mediaReady, onSelect: () => photoRef.current?.click() },
+        { label: 'Record a voice note', disabled: !other, onSelect: toggleVoice },
+        { label: 'Search this chat', disabled: !other, onSelect: () => setShowChatSearch((value) => !value) },
+        { label: readReceipts ? 'Hide read receipts' : 'Show read receipts', onSelect: () => setReadReceipts((value) => !value) },
+        { label: typingOn ? 'Turn typing indicators off' : 'Turn typing indicators on', onSelect: () => setTypingOn((value) => !value) },
+        { label: 'Message settings', onSelect: () => setSettingsOpen(true) },
         { label: 'Send a nudge', disabled: !other, onSelect: nudge },
       ],
     },
@@ -653,14 +885,79 @@ export default function MsnMessenger() {
             Messages disappear on the timer you set in the conversation.
           </p>
 
-          <button type="button" className="msn-add" onClick={() => setAddOpen(true)}>
-            <span className="msn-add-plus" aria-hidden="true">+</span>
-            Add a Contact
-          </button>
+          <div className="msn-tabs" role="tablist" aria-label="Messenger sections">
+            <button type="button" role="tab" aria-selected={tab === 'chats'} className={tab === 'chats' ? 'is-on' : ''} onClick={() => setTab('chats')}>
+              Chats{inbox.length ? ` (${inbox.length})` : ''}
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'requests'} className={tab === 'requests' ? 'is-on' : ''} onClick={() => setTab('requests')}>
+              Requests{requestRows.length ? ` (${requestRows.length})` : ''}
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'rooms'} className={tab === 'rooms' ? 'is-on' : ''} onClick={() => setTab('rooms')}>
+              Rooms
+            </button>
+          </div>
+          <div className="msn-add-row">
+            <button type="button" className="msn-add" onClick={() => setAddOpen(true)}>
+              <span className="msn-add-plus" aria-hidden="true">+</span>
+              Add a Contact
+            </button>
+            <button type="button" className="msn-add msn-add--small" onClick={() => { setGroupPicked([]); setGroupName(''); setPanel(panel === 'group' ? null : 'group') }}>
+              New group
+            </button>
+            <button type="button" className="msn-add msn-add--small" onClick={() => { setRoomName(''); setRoomDesc(''); setPanel(panel === 'room' ? null : 'room') }}>
+              New room
+            </button>
+          </div>
+          {panel === 'group' ? (
+            <div className="msn-panel" aria-label="New group chat">
+              <strong>New group chat</strong>
+              <div className="msn-panel-row">
+                <input value={groupEmoji} maxLength={4} onChange={(event) => setGroupEmoji(event.target.value)} aria-label="Group emoji" className="msn-emoji-input" />
+                <input value={groupName} maxLength={80} onChange={(event) => setGroupName(event.target.value)} placeholder="Group name" aria-label="Group name" />
+              </div>
+              {palUids.length === 0 ? <p className="msn-hint">Add pals from Settings to start a group with them.</p> : null}
+              <div className="msn-pick-list">
+                {palUids.map((id) => {
+                  const profile = profiles[id] || {}
+                  const on = groupPicked.includes(id)
+                  return (
+                    <label key={id} className="msn-pick-row">
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() => setGroupPicked((prev) => (on ? prev.filter((row) => row !== id) : [...prev, id]))}
+                      />
+                      <MsnPicture person={{ ...profile, uid: id }} size={26} />
+                      <span>{personTitle({ ...profile, uid: id })}</span>
+                    </label>
+                  )
+                })}
+              </div>
+              <div className="msn-panel-actions">
+                <button type="button" className="sm-primary-btn" disabled={!groupName.trim() || !groupPicked.length} onClick={makeGroup}>Create group</button>
+                <button type="button" onClick={() => setPanel(null)}>Cancel</button>
+              </div>
+            </div>
+          ) : null}
+          {panel === 'room' ? (
+            <div className="msn-panel" aria-label="New public room">
+              <strong>New public room</strong>
+              <p className="msn-hint">Anyone can read a public room. Signing in lets people post in it.</p>
+              <div className="msn-panel-row">
+                <input value={roomEmoji} maxLength={4} onChange={(event) => setRoomEmoji(event.target.value)} aria-label="Room emoji" className="msn-emoji-input" />
+                <input value={roomName} maxLength={80} onChange={(event) => setRoomName(event.target.value)} placeholder="Room name" aria-label="Room name" />
+              </div>
+              <textarea rows={2} value={roomDesc} maxLength={300} onChange={(event) => setRoomDesc(event.target.value)} placeholder="What is this room about" aria-label="Room description" />
+              <div className="msn-panel-actions">
+                <button type="button" className="sm-primary-btn" disabled={!roomName.trim()} onClick={makeRoom}>Create room</button>
+                <button type="button" onClick={() => setPanel(null)}>Cancel</button>
+              </div>
+            </div>
+          ) : null}
           {!ready ? <p className="msn-hint">Sign in to look people up. Saved chats are still below.</p> : null}
 
           <div className="msn-list-scroll">
-            {other && activeId && !knownIds.has(activeId) ? (
+            {other && activeId && isDirect && !knownIds.has(activeId) ? (
               <div className="msn-row is-active">
                 <MsnStatus presence={contactProfile?.presence} className="msn-row-status" />
                 <MsnPicture person={other} size={40} />
@@ -671,31 +968,60 @@ export default function MsnMessenger() {
               </div>
             ) : null}
 
-            {inbox.map((row) => {
-              const uid = row.memberUids?.find((id) => id !== user?.uid)
-              const person = row.members?.[uid] || {}
-              const profile = profiles[uid] || person
+            {tab === 'chats' ? inbox.map((row) => {
+              const kind = ['group', 'room'].includes(row.kind) ? row.kind : 'dm'
               const unread = row.unread?.[user.uid] || 0
+              if (kind !== 'dm') {
+                const memberCount = row.memberUids?.length || 0
+                return (
+                  <div key={row.id} className={`msn-row${row.id === activeId ? ' is-active' : ''}`}>
+                    <span className="msn-row-status" aria-hidden="true">{kind === 'room' ? '🌐' : '👥'}</span>
+                    <button
+                      type="button"
+                      className="msn-row-pic"
+                      onClick={() => openRow(row)}
+                      aria-label={`Open ${row.name || 'chat'}`}
+                    >
+                      <MsnPicture person={{ emoji: row.emoji, photoURL: '' }} size={40} />
+                    </button>
+                    <button type="button" className="msn-row-main" onClick={() => openRow(row)}>
+                      <span className="msn-row-name">
+                        {row.name || (kind === 'room' ? 'Public room' : 'Group chat')}
+                        <em className="msn-row-status-word">({kind === 'room' ? `public · ${memberCount}` : `${memberCount} members`})</em>
+                        {unread > 0 ? <span className="msn-unread" aria-label={`${unread} unread`} /> : null}
+                      </span>
+                      <span className="msn-row-tagline">{row.description || row.lastSender || row.emoji || ''}</span>
+                      <span className="msn-row-preview">{row.lastBody || 'Start of the conversation'}</span>
+                    </button>
+                    <span className="msn-row-tail">
+                      {row.updatedAtMs ? <time>{ago(row.updatedAtMs)}</time> : null}
+                    </span>
+                  </div>
+                )
+              }
+              const partnerUid = row.memberUids?.find((id) => id !== user?.uid)
+              const person = row.members?.[partnerUid] || {}
+              const profile = profiles[partnerUid] || person
               const preview = row.lastBody || 'Start of the conversation'
-              const name = personTitle({ ...person, uid })
+              const name = personTitle({ ...person, uid: partnerUid })
               return (
                 <div key={row.id} className={`msn-row${row.id === activeId ? ' is-active' : ''}`}>
                   <MsnStatus presence={profile?.presence} className="msn-row-status" />
                   <button
                     type="button"
                     className="msn-row-pic"
-                    onClick={() => openPublicProfile({ ...profile, uid })}
+                    onClick={() => openPublicProfile({ ...profile, uid: partnerUid })}
                     aria-label={`View ${name}'s profile`}
                   >
-                    <MsnPicture person={{ ...profile, uid }} size={40} />
+                    <MsnPicture person={{ ...profile, uid: partnerUid }} size={40} />
                   </button>
-                  <button type="button" className="msn-row-main" onClick={() => openContact({ ...person, ...profile, uid })}>
+                  <button type="button" className="msn-row-main" onClick={() => openRow(row)}>
                     <span className="msn-row-name">
                       {name}
                       <em className="msn-row-status-word">({presenceLabel(profile?.presence)})</em>
                       {unread > 0 ? <span className="msn-unread" aria-label={`${unread} unread`} /> : null}
                     </span>
-                    <span className="msn-row-tagline">{String(profile?.bulletinTagline || '').trim() || personHandle({ ...person, uid })}</span>
+                    <span className="msn-row-tagline">{String(profile?.bulletinTagline || '').trim() || personHandle({ ...person, uid: partnerUid })}</span>
                     <span className="msn-row-preview">{preview}</span>
                   </button>
                   <span className="msn-row-tail">
@@ -718,10 +1044,59 @@ export default function MsnMessenger() {
                   ) : null}
                 </div>
               )
-            })}
+            }) : null}
 
-            {inbox.length === 0 && !other ? (
-              <p className="msn-hint">No chats yet. Add a contact to start one.</p>
+            {tab === 'requests' ? (
+              requestRows.length ? requestRows.map((row) => {
+                const partnerUid = row.memberUids?.find((id) => id !== user?.uid)
+                const person = row.members?.[partnerUid] || {}
+                const profile = profiles[partnerUid] || person
+                const name = personTitle({ ...person, uid: partnerUid })
+                return (
+                  <div key={row.id} className="msn-request-row">
+                    <button type="button" className="msn-row-pic" onClick={() => openPublicProfile({ ...profile, uid: partnerUid })} aria-label={`View ${name}'s profile`}>
+                      <MsnPicture person={{ ...profile, uid: partnerUid }} size={40} />
+                    </button>
+                    <div className="msn-row-main">
+                      <span className="msn-row-name">{name}</span>
+                      <span className="msn-row-preview">{row.lastBody || 'Wants to message you'}</span>
+                    </div>
+                    <div className="msn-request-actions">
+                      <button type="button" className="sm-primary-btn" onClick={() => acceptRequest(row.id)}>Accept</button>
+                      <button type="button" onClick={() => declineRequest(row.id)}>Decline</button>
+                    </div>
+                  </div>
+                )
+              }) : <p className="msn-hint">No message requests. Messages from people outside your pals wait here until you accept them.</p>
+            ) : null}
+
+            {tab === 'rooms' ? (
+              <>
+                {rooms.length ? rooms.map((room) => {
+                  const joined = Array.isArray(room.memberUids) && room.memberUids.includes(user?.uid)
+                  return (
+                    <div key={room.id} className={`msn-row msn-row--room${room.id === activeId ? ' is-active' : ''}`}>
+                      <span className="msn-row-status" aria-hidden="true">🌐</span>
+                      <button type="button" className="msn-row-pic" onClick={() => openRoom(room)} aria-label={`Open ${room.name || 'room'}`}>
+                        <MsnPicture person={{ emoji: room.emoji || '🌐', photoURL: '' }} size={40} />
+                      </button>
+                      <button type="button" className="msn-row-main" onClick={() => openRoom(room)}>
+                        <span className="msn-row-name">
+                          {room.name || 'Public room'}
+                          <em className="msn-row-status-word">({joined ? 'joined' : 'join'})</em>
+                        </span>
+                        <span className="msn-row-tagline">{room.description || 'Public room · anyone can read, signed-in accounts can post'}</span>
+                        <span className="msn-row-preview">{(room.memberUids?.length || 0)} member{(room.memberUids?.length || 0) === 1 ? '' : 's'}{room.lastBody ? ` · ${room.lastBody}` : ''}</span>
+                      </button>
+                    </div>
+                  )
+                }) : <p className="msn-hint">No public rooms yet. Use New room to make the first one.</p>}
+                {archived.length ? <p className="msn-hint">Archived chats stay under Chats with the archive option.</p> : null}
+              </>
+            ) : null}
+
+            {tab === 'chats' && inbox.length === 0 && !other ? (
+              <p className="msn-hint">No chats yet. Add a contact to start one, or make a group or public room.</p>
             ) : null}
 
             {archived.length ? (
@@ -759,7 +1134,7 @@ export default function MsnMessenger() {
 
       {other ? (
         <MsnWindow
-          title={`${personTitle(other)} - Conversation`}
+          title={`${chatTitle} - Conversation`}
           icon="◈"
           className={`msn-window--chat${chatState === 'shaded' ? ' is-shaded' : ''}${chatState === 'filled' ? ' is-filled' : ''}${shake ? ' is-shaking' : ''}`}
           width={narrow ? '100%' : 566}
@@ -797,15 +1172,65 @@ export default function MsnMessenger() {
 
             <div className="msn-chat-head">
               <button type="button" className="msn-back" onClick={closeChat}>Chats</button>
-              <p className="msn-to">
-                To: <strong>{personTitle(other)}</strong> &lt;{other.handle}&gt;
-              </p>
+              {isDirect ? (
+                <p className="msn-to">
+                  To:{' '}
+                  <button
+                    type="button"
+                    className="msn-to-link"
+                    onClick={() => other?.uid && openPublicProfile({ ...contactProfile, uid: other.uid })}
+                  >
+                    <strong>{chatTitle}</strong>
+                  </button>{' '}
+                  &lt;{other?.handle}&gt;
+                </p>
+              ) : (
+                <p className="msn-to">
+                  <strong>{chatTitle}</strong>{' '}
+                  <em className="msn-row-status-word">
+                    ({activeKind === 'room' ? 'public room' : 'group'} · {active?.memberUids?.length || 0} member{(active?.memberUids?.length || 0) === 1 ? '' : 's'})
+                  </em>
+                </p>
+              )}
+              <span className="msn-chat-head-actions">
+                <button
+                  type="button"
+                  className="msn-tool msn-tool--icon"
+                  title="Search this chat"
+                  aria-label="Search this chat"
+                  aria-pressed={showChatSearch}
+                  onClick={() => { setShowChatSearch((value) => !value); if (showChatSearch) setChatSearch('') }}
+                >
+                  ⌕
+                </button>
+                <button
+                  type="button"
+                  className="msn-tool msn-tool--icon"
+                  title="Message settings"
+                  aria-label="Message settings"
+                  onClick={() => setSettingsOpen(true)}
+                >
+                  ⚙
+                </button>
+              </span>
             </div>
 
-            {contactPresence !== 'online' ? (
+            {showChatSearch ? (
+              <div className="msn-chat-search">
+                <input
+                  value={chatSearch}
+                  onChange={(event) => setChatSearch(event.target.value)}
+                  placeholder="Search this chat"
+                  aria-label="Search this chat"
+                />
+                {chatSearch ? <button type="button" onClick={() => setChatSearch('')}>Clear</button> : null}
+              </div>
+            ) : null}
+
+            {isDirect && contactPresence !== 'online' ? (
               <p className="msn-banner msn-banner--away">
                 <span className="msn-banner-mark" aria-hidden="true">i</span>
-                {personTitle(other)} may not reply because their status is {presenceLabel(contactPresence)}.
+                {chatTitle} may not reply because their status is {presenceLabel(contactPresence)}.
               </p>
             ) : null}
 
@@ -814,19 +1239,46 @@ export default function MsnMessenger() {
             <div className="msn-chat-main">
               <div className={`msn-log${shake ? ' is-shaking' : ''}`} ref={logRef} role="log" aria-label={`Messages with ${personTitle(other)}`}>
                 {groups.length === 0 ? (
-                  <p className="msn-hint">This is the start of your conversation with {personTitle(other)}.</p>
+                  <p className="msn-hint">
+                    {chatSearch.trim()
+                      ? 'No messages in this chat match that search.'
+                      : `This is the start of your conversation with ${chatTitle}.`}
+                  </p>
                 ) : null}
                 {groups.map((group) => {
                   const imageOwner = group.mine ? myProfile : contactProfile
+                  const firstSender = group.items[0] || {}
+                  const senderUid = firstSender.fromUid
+                  const senderMember = active?.members?.[senderUid] || profiles[senderUid] || null
+                  const senderName = group.mine ? 'You' : (isDirect ? chatTitle : (firstSender.senderName || senderMember?.displayName || 'Someone'))
+                  const senderPerson = group.mine
+                    ? myProfile
+                    : (isDirect ? contactProfile : { ...(senderMember || {}), displayName: senderName, emoji: firstSender.senderEmoji || senderMember?.emoji || '◈', uid: senderUid })
+                  const partnerReadAt = isDirect && partnerId ? Number(active?.readAtMs?.[partnerId] || 0) : 0
                   return (
                     <div key={group.key} className={`msn-group${group.mine ? ' is-mine' : ''}`}>
                       {group.items.map((message) => {
                         const left = message.expiresAtMs ? Number(message.expiresAtMs) - now : null
+                        const reactions = message.reactions && typeof message.reactions === 'object' ? Object.entries(message.reactions) : []
+                        const mediaKind = message.media?.kind || (message.media?.url ? 'image' : '')
+                        const readState = message.mine && readReceipts && isDirect
+                          ? (partnerReadAt >= Number(message.createdAtMs || 0) && partnerReadAt > 0 ? ' · Read' : ' · Sent')
+                          : ''
                         return (
                           <div key={message.id} className={`msn-bubble-row${left != null && left <= 10000 ? ' is-expiring' : ''}`}>
+                            {!group.mine && !isDirect ? (
+                              <button
+                                type="button"
+                                className="msn-bubble-sender"
+                                onClick={() => senderPerson?.uid && openPublicProfile({ ...senderPerson, uid: senderUid })}
+                              >
+                                <MsnPicture person={senderPerson} size={22} />
+                                <span>{senderName}</span>
+                              </button>
+                            ) : null}
                             <div className="msn-bubble">
                               {message.item?.title ? <p className="msn-card">{message.item.title}</p> : null}
-                              {message.media?.path && message.media?.url ? (
+                              {mediaKind === 'image' && message.media?.path && message.media?.url ? (
                                 <button type="button" className="msn-photo" onClick={() => setLightbox(message.media.url)}>
                                   <img
                                     src={message.media.url}
@@ -837,18 +1289,65 @@ export default function MsnMessenger() {
                                   />
                                 </button>
                               ) : null}
+                              {mediaKind === 'voice' && message.media?.url ? (
+                                <div className="msn-voice">
+                                  <audio controls src={message.media.url} preload="none" />
+                                  <span>Voice note{message.media.durationMs ? ` · ${Math.round(message.media.durationMs / 1000)}s` : ''}</span>
+                                </div>
+                              ) : null}
+                              {mediaKind === 'file' && message.media?.url ? (
+                                <a className="msn-file" href={message.media.url} target="_blank" rel="noopener noreferrer">
+                                  ▤ {message.media.name || 'Attachment'}
+                                </a>
+                              ) : null}
                               {message.body ? <p className="msn-text">{message.body}</p> : null}
+                              {reactions.length ? (
+                                <div className="msn-reactions">
+                                  {reactions.map(([emoji, uids]) => (
+                                    <button
+                                      key={emoji}
+                                      type="button"
+                                      className={`msn-reaction${Array.isArray(uids) && uids.includes(user?.uid) ? ' is-mine' : ''}`}
+                                      onClick={() => react(message.id, emoji)}
+                                      aria-label={`${emoji} ${Array.isArray(uids) ? uids.length : 0}`}
+                                    >
+                                      {emoji}{Array.isArray(uids) && uids.length > 1 ? ` ${uids.length}` : ''}
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : null}
+                              <div className="msn-reaction-bar">
+                                {reactFor === message.id ? (
+                                  ['👍', '❤️', '😂', '😮', '😢'].map((emoji) => (
+                                    <button key={emoji} type="button" className="msn-reaction" onClick={() => react(message.id, emoji)}>{emoji}</button>
+                                  ))
+                                ) : (
+                                  <button type="button" className="msn-reaction-add" onClick={() => setReactFor(reactFor === message.id ? null : message.id)} aria-label="React to this message">☺+</button>
+                                )}
+                              </div>
                             </div>
                             <p className="msn-stamp">
                               {when(message.createdAtMs)}
                               {left != null ? ` · Disappears in ${countdownText(left)}` : ''}
+                              {readState}
                             </p>
                           </div>
                         )
                       })}
                       <div className="msn-group-foot">
-                        <MsnPicture person={imageOwner} size={40} />
-                        <span>{group.mine ? 'You' : personTitle(other)}</span>
+                        {!group.mine && senderUid ? (
+                          <button
+                            type="button"
+                            className="msn-group-foot-profile"
+                            onClick={() => openPublicProfile({ ...(senderPerson || contactProfile || {}), uid: senderUid })}
+                            aria-label={`Open ${senderName}'s profile`}
+                          >
+                            <MsnPicture person={senderPerson || contactProfile} size={40} />
+                          </button>
+                        ) : (
+                          <MsnPicture person={imageOwner} size={40} />
+                        )}
+                        <span>{senderName}</span>
                       </div>
                     </div>
                   )
@@ -861,17 +1360,36 @@ export default function MsnMessenger() {
               </div>
 
               <aside className="msn-pictures" aria-label="Display pictures">
-                <div className="msn-pic-panel">
-                  <MsnPicture person={contactProfile} size={64} label={personTitle(other)} />
-                  <button
-                    type="button"
-                    className="msn-pic-caret"
-                    aria-label={`Open ${personTitle(other)}'s profile`}
-                    onClick={() => openPublicProfile({ ...contactProfile, uid: other.uid })}
-                  >
-                    ▾
-                  </button>
-                </div>
+                {isDirect ? (
+                  <div className="msn-pic-panel">
+                    <MsnPicture person={contactProfile} size={64} label={chatTitle} />
+                    <button
+                      type="button"
+                      className="msn-pic-caret"
+                      aria-label={`Open ${chatTitle}'s profile`}
+                      onClick={() => other?.uid && openPublicProfile({ ...contactProfile, uid: other.uid })}
+                    >
+                      ▾
+                    </button>
+                  </div>
+                ) : (
+                  <div className="msn-room-info">
+                    <p className="msn-about-title">{active?.emoji} {chatTitle}</p>
+                    <p className="msn-hint">{active?.description || (activeKind === 'room' ? 'Public room' : 'Group chat')}</p>
+                    <p className="msn-group-caption">Members</p>
+                    {Object.entries(active?.members || {}).slice(0, 12).map(([memberUid, member]) => (
+                      <button
+                        key={memberUid}
+                        type="button"
+                        className="msn-member-row"
+                        onClick={() => openPublicProfile({ ...(profiles[memberUid] || member), uid: memberUid })}
+                      >
+                        <MsnPicture person={{ ...member, uid: memberUid }} size={24} />
+                        <span>{member.displayName || 'Anonymous'}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div className="msn-pic-panel">
                   <MsnPicture person={myProfile} size={64} label="Your display picture" />
                   <SystemEmojiButton
@@ -897,7 +1415,15 @@ export default function MsnMessenger() {
                   triggerContent={<span aria-hidden="true">☺</span>}
                   onPick={insertEmoji}
                 />
-                <button type="button" className="msn-fmt" disabled title="Voice clips are not recorded here">♪</button>
+                <button
+                  type="button"
+                  className={`msn-fmt${recording ? ' is-recording' : ''}`}
+                  title={recording ? 'Stop and attach the voice note' : 'Record a voice note'}
+                  aria-pressed={recording}
+                  onClick={toggleVoice}
+                >
+                  {recording ? '■' : '♪'}
+                </button>
                 <button type="button" className="msn-fmt" disabled title="Winks are not installed">☺!</button>
                 <button
                   type="button"
@@ -907,6 +1433,15 @@ export default function MsnMessenger() {
                   onClick={() => photoRef.current?.click()}
                 >
                   ▣
+                </button>
+                <button
+                  type="button"
+                  className="msn-fmt"
+                  title={mediaReady ? 'Send a file' : 'Files need the live account database'}
+                  disabled={!mediaReady}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  ▤
                 </button>
                 <button type="button" className="msn-fmt" disabled title="Gifts are not installed">✦</button>
                 <button type="button" className="msn-fmt" title="Nudge this window" onClick={nudge}>⚡</button>
@@ -919,10 +1454,10 @@ export default function MsnMessenger() {
                   onChange={onComposerChange}
                   onBlur={onComposerBlur}
                   onKeyDown={onComposerKey}
-                  placeholder={`Message ${personTitle(other)}`}
-                  aria-label={`Message ${personTitle(other)}`}
+                  placeholder={`Message ${chatTitle}`}
+                  aria-label={`Message ${chatTitle}`}
                 />
-                <button type="submit" className="msn-send" disabled={!text.trim() && !photo}>Send</button>
+                <button type="submit" className="msn-send" disabled={!text.trim() && !photo && !file && !voice && !recording}>Send</button>
               </div>
               <div className="msn-compose-extra">
                 <input
@@ -933,7 +1468,17 @@ export default function MsnMessenger() {
                   onChange={pickPhoto}
                   aria-label="Attach a photo"
                 />
+                <input
+                  ref={fileRef}
+                  type="file"
+                  className="msn-hidden-file"
+                  onChange={pickFile}
+                  aria-label="Attach a file"
+                />
                 {photo ? <span className="msn-chip">Photo attached</span> : null}
+                {file ? <span className="msn-chip">{file.name} attached</span> : null}
+                {voice ? <span className="msn-chip">Voice note attached</span> : null}
+                {recording ? <span className="msn-chip msn-chip--live">Recording… press ■ to attach</span> : null}
                 <label className="msn-field">
                   Timer
                   <select
@@ -1003,6 +1548,33 @@ export default function MsnMessenger() {
         </div>
       ) : null}
 
+      {settingsOpen ? (
+        <div className="msn-modal" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) setSettingsOpen(false) }}>
+          <div className="window msn-dialog" role="dialog" aria-label="Message settings">
+            <div className="title-bar">
+              <div className="title-bar-text">Message settings</div>
+              <div className="title-bar-controls">
+                <button type="button" aria-label="Close" title="Close" onClick={() => setSettingsOpen(false)} />
+              </div>
+            </div>
+            <div className="window-body">
+              <label className="sm-check">
+                <input type="checkbox" checked={readReceipts} onChange={(event) => setReadReceipts(event.target.checked)} />
+                Read receipts — show Read once the other person has opened the chat
+              </label>
+              <label className="sm-check">
+                <input type="checkbox" checked={typingOn} onChange={(event) => setTypingOn(event.target.checked)} />
+                Typing indicators — let the chat see when you are typing
+              </label>
+              <p className="msn-hint">Photos, files and voice notes stay in the chat like any message; the disappearing timer still applies. These settings are kept on this device.</p>
+              <div className="msn-dialog-actions">
+                <button type="button" onClick={() => setSettingsOpen(false)}>Done</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {about ? (
         <div className="msn-modal" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) setAbout(false) }}>
           <div className="window msn-dialog" role="dialog" aria-label="About GP Messenger">
@@ -1054,6 +1626,6 @@ export default function MsnMessenger() {
 export function MessengerOverlay() {
   const { messengerOpen } = useSuperMapAccount()
   if (!messengerOpen) return null
-  // The iPhone wrapper has its own native Messenger; the browser keeps MSN.
-  return isNativeApp() ? <MobileMessengerNative /> : <MsnMessenger />
+  // The iPhone wrapper has its own native Messenger; Android and the browser keep MSN.
+  return isIosNativeApp() ? <MobileMessengerNative /> : <MsnMessenger />
 }

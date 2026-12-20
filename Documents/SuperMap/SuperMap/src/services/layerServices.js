@@ -5,7 +5,7 @@
  */
 
 import { getApiBase } from '../lib/homeBootstrap'
-import { collectionSnapshot, loadSnapshot, clipCollection } from '../lib/snapshotClient'
+import { cachedSnapshot, collectionSnapshot, loadSnapshot, clipCollection } from '../lib/snapshotClient'
 
 const API_BASE = getApiBase()
 
@@ -779,10 +779,71 @@ function camerasArrayToFeatureCollection(rows) {
   return { type: 'FeatureCollection', features }
 }
 
+function compactFlockToFeatureCollection(rows) {
+  const features = []
+  for (const row of rows || []) {
+    if (!Array.isArray(row)) continue
+    const [id, lat, lon, brand, operator, direction] = row
+    const la = Number(lat)
+    const lo = Number(lon)
+    if (!Number.isFinite(la) || !Number.isFinite(lo)) continue
+    features.push({
+      type: 'Feature',
+      properties: {
+        id: String(id || `flock-${features.length}`),
+        name: brand || operator || 'ALPR camera',
+        brand: brand || '',
+        operator: operator || '',
+        direction: direction === '' || direction == null ? '' : direction,
+        source: 'DeFlock / FlockHopper',
+      },
+      geometry: { type: 'Point', coordinates: [lo, la] },
+    })
+  }
+  return { type: 'FeatureCollection', features }
+}
+
+/** The bundled snapshot the phone ships with, then the published file, then live. */
+async function loadBundledFlock() {
+  try {
+    const res = await fetch(`${import.meta.env?.BASE_URL || '/'}flock-cameras.json`)
+    if (!res.ok) return null
+    const data = await res.json()
+    let rows = Array.isArray(data?.cameras) ? data.cameras : []
+    if (!rows.length) return null
+    // Prefer a newer device copy when one was cached from the API.
+    try {
+      const raw = window.localStorage.getItem('supermap.flock.cache.v1')
+      if (raw) {
+        const cached = JSON.parse(raw)
+        if (cached?.cameras?.length && Number(cached.at || 0) > Date.parse(data.updatedAt || 0)) {
+          rows = cached.cameras
+        }
+      }
+    } catch { /* localStorage copy is optional */ }
+    const fc = compactFlockToFeatureCollection(rows)
+    if (fc.features.length) return fc
+  } catch { /* bundled file missing */ }
+  return null
+}
+
 async function loadFlockCamerasDataset() {
   if (flockCamerasCache) return flockCamerasCache
   if (flockCamerasPromise) return flockCamerasPromise
   flockCamerasPromise = (async () => {
+    const bundled = await loadBundledFlock()
+    if (bundled) {
+      flockCamerasCache = bundled
+      return bundled
+    }
+    const snap = await loadSnapshot('flock').catch(() => null)
+    if (snap?.cameras?.length) {
+      const fc = compactFlockToFeatureCollection(snap.cameras)
+      if (fc.features.length) {
+        flockCamerasCache = fc
+        return fc
+      }
+    }
     let lastErr = null
     for (const url of FLOCK_CAMERAS_URLS) {
       try {
@@ -838,37 +899,47 @@ export async function fetchWindyWebcams(bbox, opts = {}) {
     maxLon: String(east),
     limit: String(limit),
   })
-  const apiRoot = API_BASE || ''
-  try {
-    const res = await fetch(`${apiRoot}/api/webcams?${qs}`, {
-      signal: opts.signal,
-    })
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}))
-      console.warn('[SuperMap webcams]', res.status, body?.error || res.statusText)
-      return {
-        type: 'FeatureCollection',
-        features: [],
-        configured: body?.configured !== false,
-        empty: true,
-        error: body?.error || `HTTP ${res.status}`,
-      }
-    }
-    const data = await res.json()
-    if (data?.type === 'FeatureCollection') {
-      const features = Array.isArray(data.features) ? data.features : []
-      return {
-        ...data,
-        features,
-        empty: features.length === 0,
-      }
-    }
-    return { type: 'FeatureCollection', features: [], configured: true, empty: true }
-  } catch (err) {
-    if (err?.name === 'AbortError') throw err
-    console.warn('[SuperMap webcams]', err?.message || err)
-    return { type: 'FeatureCollection', features: [], configured: true, empty: true, error: err?.message }
+  // Published webcam snapshot first, clipped to this view.
+  const snap = await collectionSnapshot('webcams', [west, south, east, north]).catch(() => null)
+  if (snap?.features?.length) {
+    const features = snap.features.slice(0, limit)
+    return { ...snap, features, empty: features.length === 0 }
   }
+  const apiRoot = API_BASE || ''
+  let lastErr = null
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000))
+    try {
+      const res = await fetch(`${apiRoot}/api/webcams?${qs}`, {
+        signal: opts.signal,
+      })
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        lastErr = new Error(body?.error || `HTTP ${res.status}`)
+        continue
+      }
+      const data = await res.json()
+      if (data?.type === 'FeatureCollection') {
+        const features = Array.isArray(data.features) ? data.features : []
+        return {
+          ...data,
+          features,
+          empty: features.length === 0,
+        }
+      }
+      return { type: 'FeatureCollection', features: [], configured: true, empty: true }
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err
+        lastErr = err
+      }
+    }
+  const fallback = cachedSnapshot('webcams')
+  if (fallback?.features?.length) {
+    const features = clipCollection(fallback, [west, south, east, north])?.features?.slice(0, limit) || []
+    if (features.length) return { type: 'FeatureCollection', features, empty: false }
+  }
+  console.warn('[SuperMap webcams]', lastErr?.message || lastErr)
+  return { type: 'FeatureCollection', features: [], configured: true, empty: true, error: lastErr?.message }
 }
 
 

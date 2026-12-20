@@ -4,6 +4,9 @@ import MapboxDraw from '@mapbox/mapbox-gl-draw'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import '@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css'
 import { BASEMAPS, STORAGE_KEYS, DEFAULT_LAYER_TOGGLES } from '../constants'
+import LoadingBar from './LoadingBar'
+import OfflineAreasPanel from './OfflineAreasPanel'
+import { areaFeatureCollection, readOfflineAreaData, listOfflineAreas } from '../lib/offlineAreas'
 import { getAoiFeatures, setAoiFeatures, getSavedPoints, setSavedPoints } from '../constants'
 import { MAPLIBRE_DRAW_STYLES } from '../lib/mapboxDrawStyles'
 import { capMapPixelRatio } from '../lib/mapPerf'
@@ -1599,6 +1602,7 @@ export default function MapView({
   const [webcamStatusMsg, setWebcamStatusMsg] = useState('')
   /** Full-res live webcam lightbox: { title, place, image, source, openUrl, bust }. */
   const [webcamLightbox, setWebcamLightbox] = useState(null)
+  const [offlineOpen, setOfflineOpen] = useState(false)
   const [webcamStageFullscreen, setWebcamStageFullscreen] = useState(false)
   const webcamStageRef = useRef(null)
 
@@ -2631,6 +2635,9 @@ export default function MapView({
             </button>`
           : ''
         const openUrl = props.url || props.playerEmbed || ''
+        const streamUrl = /^https?:\/\//i.test(String(props.playerEmbed || '')) && /\.(mp4|m3u8|webm)(\?|$)/i.test(String(props.playerEmbed || ''))
+          ? String(props.playerEmbed)
+          : ''
         const sourceLabel = props.source || 'Live Webcam'
         const linkLabel = sourceLabel === 'Windy' ? 'Open on Windy' : 'Open camera'
         const link = openUrl
@@ -2656,6 +2663,7 @@ export default function MapView({
               title: titleRaw,
               place: placeParts.join(', '),
               image: imageUrl,
+              stream: streamUrl,
               source: sourceLabel,
               openUrl,
               bust: Date.now(),
@@ -3719,6 +3727,58 @@ export default function MapView({
     )
   }
 
+  // When the browser is offline, draw the records saved for this device's
+  // offline areas so the map still shows what was kept for those circles.
+  useEffect(() => {
+    const map = mapInstance
+    if (!map || !mapReadyRef.current) return undefined
+    let cancelled = false
+    const draw = async () => {
+      try {
+        const areas = await listOfflineAreas()
+        if (!areas.length || cancelled) return
+        const features = []
+        for (const area of areas) {
+          const data = await readOfflineAreaData(area.id)
+          for (const kind of area.kinds || []) {
+            const fc = areaFeatureCollection({ ...area, data }, kind)
+            for (const feature of fc?.features || []) {
+              features.push(feature.geometry?.type === 'Point' ? feature : feature)
+            }
+          }
+        }
+        if (cancelled || !map.getStyle || !map.isStyleLoaded()) return
+        const collection = { type: 'FeatureCollection', features }
+        if (map.getSource('offline-areas-data')) {
+          map.getSource('offline-areas-data').setData(collection)
+        } else {
+          map.addSource('offline-areas-data', { type: 'geojson', data: collection })
+          map.addLayer({
+            id: 'offline-areas-lines',
+            type: 'line',
+            source: 'offline-areas-data',
+            filter: ['in', ['geometry-type'], ['literal', ['LineString', 'MultiLineString', 'Polygon', 'MultiPolygon']]],
+            paint: { 'line-color': '#ff9f0a', 'line-width': 1.5 },
+          })
+          map.addLayer({
+            id: 'offline-areas-points',
+            type: 'circle',
+            source: 'offline-areas-data',
+            filter: ['==', ['geometry-type'], 'Point'],
+            paint: { 'circle-radius': 4, 'circle-color': '#ff9f0a', 'circle-stroke-color': '#141618', 'circle-stroke-width': 1 },
+          })
+        }
+      } catch { /* the offline copy is optional */ }
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) draw()
+    const onOffline = () => draw()
+    window.addEventListener('offline', onOffline)
+    return () => {
+      cancelled = true
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [mapInstance])
+
   return (
     <div className="map-view-wrapper" style={{ minHeight: 0, flex: 1, height: '100%' }}>
       <div
@@ -3800,8 +3860,8 @@ export default function MapView({
         </div>
       )}
       {isMapLoading && (
-        <div className="map-loading-spinner" aria-label="Loading">
-          <div className="spinner" />
+        <div className="map-loading-spinner" aria-label="Loading map layers">
+          <LoadingBar label="Loading map layers" compact />
         </div>
       )}
       <PinEditorDialog
@@ -3827,6 +3887,33 @@ export default function MapView({
         onDelete={pinEditorPin ? () => handlePinEditorDelete(pinEditorPin.id) : undefined}
         onCreateList={createPinList}
       />
+      <button
+        type="button"
+        className="map-offline-btn"
+        onClick={() => setOfflineOpen(true)}
+        title="Offline areas"
+        aria-label="Offline areas"
+      >
+        Offline
+      </button>
+      {offlineOpen && (
+        <div className="settings-modal-overlay" onClick={() => setOfflineOpen(false)}>
+          <div className="settings-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="settings-modal-header">
+              <h2>Offline areas</h2>
+              <button type="button" className="settings-modal-close" onClick={() => setOfflineOpen(false)} aria-label="Close">×</button>
+            </div>
+            <div className="settings-modal-body">
+              <OfflineAreasPanel
+                initialCenter={mapCenter && Number.isFinite(Number(mapCenter.lat))
+                  ? { lat: Number(mapCenter.lat), lon: Number(mapCenter.lon), radiusMiles: 25 }
+                  : null}
+                onClose={() => setOfflineOpen(false)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
       {webcamLightbox && (
         <div
           className="webcam-lightbox"
@@ -3917,7 +4004,18 @@ export default function MapView({
               ref={webcamStageRef}
               className={`webcam-lightbox-stage${webcamStageFullscreen ? ' is-fullscreen' : ''}`}
             >
-              {webcamLightbox.image ? (
+              {webcamLightbox.stream ? (
+                <video
+                  key={webcamLightbox.stream}
+                  src={webcamLightbox.stream}
+                  poster={webcamLightbox.image || undefined}
+                  controls
+                  autoPlay
+                  muted
+                  loop
+                  playsInline
+                />
+              ) : webcamLightbox.image ? (
                 <img
                   key={webcamLightbox.bust}
                   src={`${webcamLightbox.image}${webcamLightbox.image.includes('?') ? '&' : '?'}_=${webcamLightbox.bust || Date.now()}`}

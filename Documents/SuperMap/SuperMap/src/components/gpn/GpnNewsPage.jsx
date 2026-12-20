@@ -6,6 +6,7 @@ import ItemMenu from '../../features/accounts/ItemMenu'
 import { REGIONS, regionForPoint, regionForText } from '../../lib/consoleSignals'
 import { getSnapshotState, startSnapshotPolling, subscribeSnapshot } from '../../lib/snapshotClient'
 import './gpn.css'
+import LoadingBar from '../LoadingBar'
 
 /**
  * GPN — Good Palantir News, presented as a 2004 BBC News page.
@@ -350,7 +351,7 @@ export default function GpnNewsPage({
         </p>
         <DataFreshness className="gpn-freshness" />
         {refreshing || loading ? (
-          <p className="gpn-status"><progress /> Updating the news…</p>
+          <div className="gpn-status"><LoadingBar label="Updating the news…" compact /></div>
         ) : null}
         {quotaExhausted ? (
           <p className="gpn-status">Live search is paused. Saved headlines are still below.</p>
@@ -385,7 +386,7 @@ export default function GpnNewsPage({
 
         <div className="gpn-main">
           {loading && !items.length ? (
-            <p className="gpn-empty">Loading the news…</p>
+            <div className="gpn-empty"><LoadingBar label="Loading the news…" /></div>
           ) : !items.length ? (
             <p className="gpn-empty">
               {isEmpty

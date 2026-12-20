@@ -16,27 +16,50 @@ export function chatMediaPath(conversationId, messageId) {
   return `chat_media/${conversationId}/${messageId}`
 }
 
-export async function uploadChatMedia({ conversationId, messageId, file, memberUids }) {
-  if (!conversationId || !messageId || !file) return { ok: false, error: 'Pick a photo first.' }
-  if (!/^image\//i.test(String(file.type || ''))) return { ok: false, error: 'Photos only.' }
+export async function uploadChatMedia({ conversationId, messageId, file, memberUids, kind = 'image', name = '', durationMs = 0 }) {
+  if (!conversationId || !messageId || !file) return { ok: false, error: 'Pick something to send first.' }
+  const type = String(file.type || '')
+  if (kind === 'image' && !/^image\//i.test(type)) return { ok: false, error: 'Photos only.' }
+  if (kind === 'voice' && !/^(audio|video)\//i.test(type)) return { ok: false, error: 'Voice notes only.' }
+  if (kind === 'file' && type && !/^(image|audio|video|text|application)\//i.test(type)) {
+    return { ok: false, error: 'That file type is not supported.' }
+  }
   if (file.size > MAX_MEDIA_BYTES) {
-    return { ok: false, error: `Keep the photo under ${Math.round(MAX_MEDIA_BYTES / 1048576)} MB.` }
+    return { ok: false, error: `Keep attachments under ${Math.round(MAX_MEDIA_BYTES / 1048576)} MB.` }
   }
   const firebase = getAccountsFirebase()
-  if (!firebase?.storage) return { ok: false, error: 'Photos need the live account database.' }
+  if (!firebase?.storage) return { ok: false, error: 'Photos and files need the live account database.' }
   const [memberA, memberB] = [...(memberUids || [])].sort()
   const path = chatMediaPath(conversationId, messageId)
   const objectRef = ref(firebase.storage, path)
   try {
     await uploadBytes(objectRef, file, {
-      contentType: file.type,
-      customMetadata: { memberA: memberA || '', memberB: memberB || '', messageId },
+      contentType: type || 'application/octet-stream',
+      customMetadata: {
+        memberA: memberA || '',
+        memberB: memberB || '',
+        conversationId,
+        messageId,
+        kind,
+        uploaderUid: String(memberUids?.[0] || ''),
+      },
     })
   } catch (error) {
-    return { ok: false, error: error.message || 'Could not upload the photo' }
+    return { ok: false, error: error.message || 'Could not upload that' }
   }
   const url = await getDownloadURL(objectRef).catch(() => null)
-  return { ok: true, media: { path, mime: file.type, size: file.size, ...(url ? { url } : {}) } }
+  return {
+    ok: true,
+    media: {
+      path,
+      mime: type || 'application/octet-stream',
+      size: file.size,
+      kind: ['image', 'file', 'voice'].includes(kind) ? kind : 'image',
+      ...(name ? { name: String(name).slice(0, 120) } : {}),
+      ...(Number(durationMs) > 0 ? { durationMs: Number(durationMs) } : {}),
+      ...(url ? { url } : {}),
+    },
+  }
 }
 
 export async function deleteChatMedia(path) {

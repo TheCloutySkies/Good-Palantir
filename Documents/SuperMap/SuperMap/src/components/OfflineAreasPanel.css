@@ -1,0 +1,168 @@
+/* Offline areas and local alerts on the web. */
+
+.offline-panel,
+.offline-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0;
+}
+.offline-panel h3,
+.offline-alerts h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+.offline-hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--mob-dim, var(--y2k-text-muted, #6c6c70));
+  overflow-wrap: anywhere;
+}
+.offline-error {
+  margin: 0;
+  font-size: 13px;
+  color: #ff6b6b;
+}
+.offline-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mob-accent, #4ea1ff);
+}
+.offline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.offline-btn {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--mob-line, var(--y2k-border, #c9c9c9));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, sans-serif;
+  cursor: pointer;
+}
+.offline-btn:disabled { opacity: 0.5; cursor: default; }
+.offline-btn--primary {
+  background: var(--mob-accent, var(--y2k-accent, #0a84ff));
+  border-color: transparent;
+  color: #fff;
+}
+
+.offline-map {
+  width: 100%;
+  height: 220px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--mob-line, var(--y2k-border, #c9c9c9));
+}
+
+.offline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.offline-form label,
+.offline-radius {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.offline-form input[type='text'],
+.offline-form input:not([type]),
+.offline-form input[type='range'] {
+  font: inherit;
+}
+.offline-form input:not([type='checkbox']):not([type='range']) {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--mob-line, var(--y2k-border, #c9c9c9));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+.offline-radius input[type='range'] { width: 100%; accent-color: var(--mob-accent, #0a84ff); }
+
+.offline-kinds {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--mob-line, var(--y2k-border, #c9c9c9));
+  border-radius: 10px;
+  display: grid;
+  gap: 8px;
+}
+.offline-kinds legend { padding: 0 4px; font-size: 12px; font-weight: 700; }
+.offline-kind {
+  flex-direction: row !important;
+  align-items: flex-start;
+  gap: 8px !important;
+  font-weight: 400 !important;
+}
+.offline-kind span { display: flex; flex-direction: column; gap: 1px; }
+.offline-kind strong { font-size: 13px; }
+.offline-kind small { font-size: 11px; color: var(--mob-dim, var(--y2k-text-muted, #6c6c70)); }
+
+.offline-estimate { margin: 0; font-size: 12px; }
+.offline-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.offline-load { padding: 6px 0; }
+
+.offline-areas,
+.offline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.offline-areas > li {
+  padding: 10px;
+  border: 1px solid var(--mob-line, var(--y2k-border, #c9c9c9));
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.offline-area-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.offline-area-head span { color: var(--mob-dim, var(--y2k-text-muted, #6c6c70)); font-size: 12px; }
+
+.offline-seg { display: inline-flex; gap: 4px; }
+.offline-seg button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--mob-line, var(--y2k-border, #c9c9c9));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, sans-serif;
+  cursor: pointer;
+}
+.offline-seg button.is-on {
+  background: var(--mob-accent, var(--y2k-accent, #0a84ff));
+  border-color: transparent;
+  color: #fff;
+}
+.offline-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--mob-line, var(--y2k-border, #c9c9c9));
+  font-size: 13px;
+}
+.offline-list a { color: var(--mob-accent, #4ea1ff); text-decoration: none; font-weight: 600; }
+.offline-list p { margin: 0; font-size: 12px; color: var(--mob-dim, var(--y2k-text-muted, #6c6c70)); }
+.offline-list-tag,
+.offline-list-meta { font-size: 11px; font-weight: 700; color: var(--mob-dim, var(--y2k-text-muted, #6c6c70)); text-transform: uppercase; }

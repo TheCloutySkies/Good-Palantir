@@ -1,5 +1,5 @@
 import { aircraftProperties } from '../lib/movementIcons'
-import { loadSnapshot } from '../lib/snapshotClient'
+import { cachedSnapshot, loadSnapshot } from '../lib/snapshotClient'
 import { getApiBase } from '../lib/apiBase'
 
 const API_BASE = getApiBase()
@@ -33,14 +33,42 @@ export async function fetchMilitaryAircraft() {
     return milAircraftCache.fc
   }
   try {
-    const proxied = `${API_BASE}/api/adsb/mil`
-    let data
-    try {
-      data = await fetchJsonWithTimeout(proxied, 15000)
-    } catch (error) {
-      if (API_BASE) throw error
-      data = await fetchJsonWithTimeout('https://api.adsb.lol/v2/mil', 15000)
+    // Published aircraft snapshot first, then the live proxy with a retry.
+    let data = cachedSnapshot('aircraft') || await loadSnapshot('aircraft').catch(() => null)
+    if (data) {
+      const snapAircraft = normalizeMilAircraftList(data)
+      if (snapAircraft.length) {
+        const snapFc = {
+          type: 'FeatureCollection',
+          features: snapAircraft
+            .filter((a) => a && (a.lat != null && a.lon != null))
+            .map((a) => ({
+              type: 'Feature',
+              properties: aircraftProperties(a),
+              geometry: { type: 'Point', coordinates: [Number(a.lon), Number(a.lat)] },
+            })),
+        }
+        milAircraftCache = { at: now, fc: snapFc }
+        return snapFc
+      }
     }
+    const proxied = `${API_BASE}/api/adsb/mil`
+    let lastErr = null
+    for (let attempt = 0; attempt < 2 && !data; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1200))
+      try {
+        data = await fetchJsonWithTimeout(proxied, 15000)
+      } catch (error) {
+        lastErr = error
+        if (API_BASE) continue
+        try {
+          data = await fetchJsonWithTimeout('https://api.adsb.lol/v2/mil', 15000)
+        } catch (direct) {
+          lastErr = direct
+        }
+      }
+    }
+    if (!data) throw lastErr || new Error('Military aircraft did not answer')
     const aircraft = normalizeMilAircraftList(data)
     const fc = {
       type: 'FeatureCollection',

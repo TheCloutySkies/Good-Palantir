@@ -41,6 +41,13 @@
   background: var(--mob-surface);
   border-bottom: 1px solid var(--mob-line);
 }
+/* Android 15+ draws edge to edge, so the header fills the status-bar inset
+   while keeping its controls below the cutout. */
+html.is-android-native .mob-head {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: calc(8px + env(safe-area-inset-left, 0px));
+  padding-right: calc(8px + env(safe-area-inset-right, 0px));
+}
 .mob-head-mark { width: 40px; display: inline-flex; align-items: center; justify-content: center; }
 .mob-head-logo {
   width: 28px;
@@ -189,6 +196,36 @@
    sight is a control the phone cannot reach, and Batman Mode's "New case" was
    one. Long lists (types, sources) still scroll. */
 .mob-chips--wrap { flex-wrap: wrap; overflow-x: visible; }
+
+/* The map and news desks keep their own sub-tabs inside the phone shell,
+   the way the iOS wrapper's native screens did. */
+.mob-subnav {
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 6px 10px;
+}
+.mob-subnav .mob-chip { min-height: 34px; padding: 0 12px; font-size: 13px; }
+
+/* A desktop view (feeds, X, forensics, handover, print map) hosted in the
+   phone shell fills the body and keeps its own scroll surface. */
+.mob-embed {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 100%;
+  overflow: hidden;
+}
+.mob-embed > * { flex: 1; min-height: 0; }
+.mob-embed--scroll,
+.mob-embed--handover {
+  display: block;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.mob-embed--scroll > *,
+.mob-embed--handover > * { min-height: 100%; }
+.mob-map--embed .map-view-wrapper,
+.mob-map--embed .print-map-view { height: 100%; }
 
 .mob-stories { list-style: none; margin: 0; padding: 0; }
 .mob-stories li { border-bottom: 1px solid var(--mob-line); }
@@ -804,3 +841,25 @@ html[data-mob-theme] .mob-app input[type="radio"] { border-radius: 50%; }
 .mob-case-ai input,
 .mob-case-ai select,
 .mob-case-ai button { width: 100%; min-width: 0; min-height: 44px; font-size: 16px; }
+
+
+/* Text size and accent. The accent itself is set on <html> by mobileTheme.js,
+   overriding --mob-accent inline; these rules only scale the type. */
+html[data-mob-text="small"] .mob-app { font-size: 14px; }
+html[data-mob-text="small"] .mob-card-text { font-size: 14px; }
+html[data-mob-text="large"] .mob-app { font-size: 18px; }
+html[data-mob-text="large"] .mob-card-text { font-size: 18px; }
+html[data-mob-text="large"] .mob-row-title { font-size: 18px; }
+
+/* The XP loading bar sits in the shell when the app opens and in cards while
+   their data arrives. */
+.mob-load-card {
+  display: flex;
+  justify-content: center;
+  padding: 26px 16px;
+}
+.mob-signin-busy {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0;
+}

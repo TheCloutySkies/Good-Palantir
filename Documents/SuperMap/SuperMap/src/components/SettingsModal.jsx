@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
 import { getTabVisibility, setTabVisibility, DEFAULT_TAB_VISIBILITY } from '../constants'
+import LookControls from './LookControls'
+import OfflineAreasPanel from './OfflineAreasPanel'
 import './SettingsModal.css'
 
 const TAB_LABELS = {
@@ -44,6 +46,20 @@ export default function SettingsModal({ onClose }) {
           >
             Tabs
           </button>
+          <button
+            type="button"
+            className={activeSection === 'look' ? 'active' : ''}
+            onClick={() => setActiveSection('look')}
+          >
+            Look
+          </button>
+          <button
+            type="button"
+            className={activeSection === 'offline' ? 'active' : ''}
+            onClick={() => setActiveSection('offline')}
+          >
+            Offline
+          </button>
         </div>
         <div className="settings-modal-body">
           {activeSection === 'tabs' && (
@@ -69,7 +85,8 @@ export default function SettingsModal({ onClose }) {
               </button>
             </section>
           )}
-
+          {activeSection === 'look' && <LookControls />}
+          {activeSection === 'offline' && <OfflineAreasPanel />}
         </div>
       </div>
     </div>

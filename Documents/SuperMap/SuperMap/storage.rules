@@ -6,26 +6,32 @@ service firebase.storage {
     // read Firestore and have no split(), so the uids are two fields. Both must
     // be present and different, so an upload cannot name one victim account and
     // nobody else.
+    // Chat photos, files and voice notes. The conversation id and the sender are
+    // stamped into the object's metadata; group chats and public rooms can have
+    // more than two members, so any signed-in account that knows the object path
+    // (which carries the unguessable conversation and message ids) may read it.
+    // Uploading needs the sender stamp and a bounded size and type.
     match /chat_media/{conversationId}/{fileName} {
-      allow read: if request.auth != null && (
-        request.auth.uid == resource.metadata.memberA
-        || request.auth.uid == resource.metadata.memberB
-      );
+      allow read: if request.auth != null && resource.metadata.conversationId == conversationId;
       allow create: if request.auth != null
+        && request.resource.metadata.conversationId == conversationId
+        && request.resource.metadata.uploaderUid == request.auth.uid
         && request.resource.metadata.memberA is string
         && request.resource.metadata.memberB is string
         && request.resource.metadata.memberA.size() > 0
         && request.resource.metadata.memberB.size() > 0
-        && request.resource.metadata.memberA != request.resource.metadata.memberB
-        && (
-          request.auth.uid == request.resource.metadata.memberA
-          || request.auth.uid == request.resource.metadata.memberB
-        )
         && request.resource.size <= 10 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+        && (
+          request.resource.contentType.matches('image/.*')
+          || request.resource.contentType.matches('audio/.*')
+          || request.resource.contentType.matches('video/.*')
+          || request.resource.contentType.matches('text/.*')
+          || request.resource.contentType.matches('application/.*')
+        );
       allow delete: if request.auth != null && (
         request.auth.uid == resource.metadata.memberA
         || request.auth.uid == resource.metadata.memberB
+        || request.auth.uid == resource.metadata.uploaderUid
       );
     }
     // A secure drop is ciphertext; the key lives in the link fragment and never

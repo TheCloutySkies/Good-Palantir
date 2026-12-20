@@ -6,6 +6,7 @@
  * per tab: the manifest poll is tiny and every payload is immutable per version.
  */
 import { getApiBase, isLoopbackHost } from './homeBootstrap'
+import { isNativeApp } from './nativePlatform'
 
 /** Direct CDN base. Never routed through /api rewrites: those are pass-through. */
 const DEFAULT_BASE = 'https://raw.githubusercontent.com/TheCloutySkies/SuperMap/data'
@@ -52,6 +53,9 @@ export function snapshotBase() {
 export function snapshotEnabled() {
   if (typeof window === 'undefined') return false
   if (import.meta.env?.VITE_SNAPSHOT_BASE) return true
+  // The phone wrapper serves from capacitor://localhost; the device itself
+  // reaches the published snapshot, so the native app always reads it first.
+  if (isNativeApp()) return true
   return !isLoopbackHost(window.location.hostname)
 }
 
@@ -117,19 +121,46 @@ export async function loadSnapshot(name, { force = false } = {}) {
   if (!force && loaded.has(key)) return loaded.get(key)
   if (inflight.has(key)) return inflight.get(key)
   const task = (async () => {
-    try {
-      const data = await getJson(`${snapshotBase()}/${entry.file}`, FILE_TIMEOUT_MS)
-      loaded.set(key, data)
-      return data
-    } catch (err) {
-      lastError = err?.message || `snapshot ${name} unavailable`
-      return null
-    } finally {
-      inflight.delete(key)
+    let lastErr = null
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1200))
+      try {
+        const data = await getJson(`${snapshotBase()}/${entry.file}`, FILE_TIMEOUT_MS)
+        loaded.set(key, data)
+        try {
+          window.localStorage.setItem(`supermap.snapshot.${name}`, JSON.stringify({ file: entry.file, data }))
+        } catch { /* too big for localStorage is fine */ }
+        return data
+      } catch (err) {
+        lastErr = err
+      }
     }
+    lastError = lastErr?.message || `snapshot ${name} unavailable`
+    // Last copy on this device keeps an offline layer drawing.
+    return cachedSnapshot(name)
   })()
   inflight.set(key, task)
   return task
+}
+
+/** The last copy of a snapshot payload kept on this device, for offline use. */
+export function cachedSnapshot(name) {
+  if (typeof window === 'undefined') return null
+  const current = manifest || null
+  const currentFile = current?.sources?.[name]?.file || ''
+  for (const [key, value] of loaded.entries()) {
+    if (key.startsWith(`${name}:`)) return value
+  }
+  try {
+    const raw = window.localStorage.getItem(`supermap.snapshot.${name}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed?.data) return null
+    if (currentFile && parsed.file && parsed.file !== currentFile) return parsed.data
+    return parsed.data
+  } catch {
+    return null
+  }
 }
 
 export function subscribeSnapshot(fn) {
@@ -220,7 +251,7 @@ export function clipCollection(collection, bbox) {
 
 /** A published collection for a map layer, clipped to the viewport. */
 export async function collectionSnapshot(name, bbox) {
-  const data = await loadSnapshot(name)
+  const data = (await loadSnapshot(name)) || cachedSnapshot(name)
   if (!data) return null
   return clipCollection(data, bbox)
 }

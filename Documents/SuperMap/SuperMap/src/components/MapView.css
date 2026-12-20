@@ -540,3 +540,21 @@
   text-decoration: underline;
 }
 
+
+
+.map-offline-btn {
+  position: absolute;
+  right: 12px;
+  bottom: 74px;
+  z-index: 40;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--y2k-border, #c9c9c9);
+  border-radius: 10px;
+  background: var(--y2k-surface, rgba(20, 22, 24, 0.86));
+  color: var(--y2k-text, #f2f2f2);
+  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, sans-serif;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+.map-offline-btn:hover { border-color: var(--y2k-accent, #0a84ff); }

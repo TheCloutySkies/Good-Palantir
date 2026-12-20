@@ -245,28 +245,78 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
+    // A conversation is a direct chat, a group chat or a public room.
+    //   dm:    two members, ids are the sorted uid pair.
+    //   group: two or more members, named.
+    //   room:  visibility 'public'; anyone may read, signed-in accounts may post.
     match /conversations/{conversationId} {
-      allow read: if signedIn() && request.auth.uid in resource.data.memberUids;
+      function conversationDoc() {
+        return get(/databases/$(database)/documents/conversations/$(conversationId)).data;
+      }
+      function conversationIsPublicRoom() {
+        return conversationDoc().keys().hasAny(['kind', 'visibility'])
+          && conversationDoc().get('kind', '') == 'room'
+          && conversationDoc().get('visibility', '') == 'public';
+      }
+      function resourceIsPublicRoom() {
+        return resource.data.keys().hasAny(['kind', 'visibility'])
+          && resource.data.get('kind', '') == 'room'
+          && resource.data.get('visibility', '') == 'public';
+      }
+      function mayReadConversation() {
+        return conversationIsPublicRoom()
+          || (signedIn() && request.auth.uid in conversationDoc().memberUids);
+      }
+      // Public rooms are readable without an account and listable by their query.
+      allow get: if resourceIsPublicRoom()
+        || (signedIn() && resource.data.keys().hasAny(['memberUids'])
+          && request.auth.uid in resource.data.memberUids);
+      allow list: if resourceIsPublicRoom()
+        || (signedIn() && resource.data.keys().hasAny(['memberUids'])
+          && request.auth.uid in resource.data.memberUids);
       allow create: if signedIn()
         && request.auth.uid in request.resource.data.memberUids
-        && request.resource.data.memberUids.size() == 2;
-      allow update: if signedIn() && request.auth.uid in resource.data.memberUids;
+        && (
+          ((!request.resource.data.keys().hasAny(['kind']) || request.resource.data.get('kind', '') == 'dm')
+            && request.resource.data.memberUids.size() == 2)
+          || (request.resource.data.get('kind', '') == 'group'
+            && request.resource.data.memberUids.size() >= 2
+            && request.resource.data.memberUids.size() <= 50
+            && request.resource.data.get('name', '') is string
+            && request.resource.data.get('name', '').size() <= 80)
+          || (request.resource.data.get('kind', '') == 'room'
+            && request.resource.data.get('visibility', '') == 'public'
+            && request.resource.data.memberUids.size() >= 1
+            && request.resource.data.get('name', '') is string
+            && request.resource.data.get('name', '').size() <= 80)
+        );
+      allow update: if signedIn() && (
+        request.auth.uid in resource.data.memberUids
+        || resourceIsPublicRoom()
+      );
       allow delete: if false;
       // The typing row lives beside the conversation, which is where the client
       // writes it. It carries no membership of its own, so the rule reads the
       // conversation.
       match /typing/{uid} {
-        allow read: if signedIn()
-          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids;
+        allow read: if signedIn() && mayReadConversation();
         allow write: if signedIn()
           && uid == request.auth.uid
-          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids;
+          && (
+            request.auth.uid in conversationDoc().memberUids
+            || conversationIsPublicRoom()
+          );
       }
       match /messages/{messageId} {
-        allow read: if signedIn()
-          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids;
+        // A public room's messages are readable without an account; group and
+        // direct messages only by their members.
+        allow read: if conversationIsPublicRoom()
+          || (signedIn() && request.auth.uid in conversationDoc().memberUids);
         allow create: if signedIn()
-          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids
+          && (
+            request.auth.uid in conversationDoc().memberUids
+            || conversationIsPublicRoom()
+          )
           && request.resource.data.fromUid == request.auth.uid
           && (
             (request.resource.data.body is string && request.resource.data.body.size() > 0)
@@ -284,15 +334,28 @@ service cloud.firestore {
           // A disappearing photo never stays longer than a week.
           && (
             !request.resource.data.keys().hasAny(['media'])
+            || !request.resource.data.keys().hasAny(['expiresAtMs'])
             || request.resource.data.expiresAtMs <= request.time.toMillis() + 604800000
           );
-        allow update: if false;
+        // A reaction is the one change a message allows: reactions only, by a
+        // member (or any signed-in account in a public room), and bounded.
+        allow update: if signedIn()
+          && (
+            request.auth.uid in conversationDoc().memberUids
+            || conversationIsPublicRoom()
+          )
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
+          && request.resource.data.reactions is map
+          && request.resource.data.reactions.size() <= 24;
         allow delete: if signedIn()
-          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids
+          && (
+            request.auth.uid in conversationDoc().memberUids
+            || conversationIsPublicRoom()
+          )
           && resource.data.expiresAtMs is number
           && resource.data.expiresAtMs <= request.time.toMillis();
-        // A photo message carries `media` with the object path; a photo never
-        // outlives a week, whatever the chat's own timer says.
+        // A photo, file or voice note carries `media` with the object path;
+        // an attachment never outlives a week, whatever the chat's timer says.
       }
     }
 

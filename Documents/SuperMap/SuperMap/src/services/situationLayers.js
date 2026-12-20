@@ -9,7 +9,7 @@ import {
   VOLCANO_SIDC,
   WILDFIRE_SIDC,
 } from '../lib/milSymbols'
-import { loadSnapshot } from '../lib/snapshotClient'
+import { cachedSnapshot, loadSnapshot } from '../lib/snapshotClient'
 import { getApiBase } from '../lib/apiBase'
 
 const API_BASE = getApiBase()
@@ -26,14 +26,44 @@ async function fetchJson(url) {
   return response.json()
 }
 
+/** One published conflicts file first, then the live endpoint with a retry. */
+async function conflictLayer(snapshotNames, livePath, sourceFilter) {
+  for (const name of snapshotNames) {
+    const snap = cachedSnapshot(name) || await loadSnapshot(name).catch(() => null)
+    if (snap?.type !== 'FeatureCollection') continue
+    const features = Array.isArray(snap.features) ? snap.features : []
+    const rows = sourceFilter
+      ? features.filter((feature) => feature?.properties?.source === sourceFilter)
+      : features
+    if (rows.length) return { ...snap, features: rows }
+  }
+  let lastErr = null
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1200))
+    try {
+      const data = await fetchJson(apiUrl(livePath))
+      if (data?.type === 'FeatureCollection') return data
+    } catch (err) {
+      lastErr = err
+    }
+  }
+  throw lastErr || new Error('Conflicts did not answer')
+}
+
 export async function fetchAcledEvents() {
-  const data = await fetchJson(apiUrl('/api/conflicts/acled'))
-  return data?.type === 'FeatureCollection' ? data : EMPTY_COLLECTION
+  try {
+    return await conflictLayer(['conflicts', 'conflict-acled'], '/api/conflicts/acled', 'ACLED')
+  } catch {
+    return EMPTY_COLLECTION
+  }
 }
 
 export async function fetchGdeltReports() {
-  const data = await fetchJson(apiUrl('/api/conflicts/gdelt'))
-  return data?.type === 'FeatureCollection' ? data : EMPTY_COLLECTION
+  try {
+    return await conflictLayer(['conflicts', 'conflict-gdelt'], '/api/conflicts/gdelt', null)
+  } catch {
+    return EMPTY_COLLECTION
+  }
 }
 
 function gdacsLevel(properties = {}) {
@@ -252,7 +282,7 @@ function volcanoFeatures(collection) {
 }
 
 export async function fetchMajorHazards() {
-  const snap = await loadSnapshot('major-hazards')
+  const snap = cachedSnapshot('major-hazards') || await loadSnapshot('major-hazards').catch(() => null)
   if (snap?.type === 'FeatureCollection') return snap
   const [quakes, disasters, volcanoes] = await Promise.all([
     fetchJson('https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_month.geojson').catch(() => EMPTY_COLLECTION),

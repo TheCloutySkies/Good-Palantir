@@ -13,11 +13,12 @@ import { useSuperMapAccount } from '../features/accounts/SuperMapAccounts'
 import { createCommunityPin, deleteCommunityPin, subscribeCommunityPins, updateCommunityPin } from '../features/accounts/communityPins'
 import { getApiBase } from '../lib/homeBootstrap'
 import { getAoiFeatures, setAoiFeatures } from '../constants'
-import { fetchAcledEvents, fetchGdeltReports } from '../services/situationLayers'
 import { fetchMilitaryAircraft } from '../services/newLayerFetchers'
 import { isNativeApp } from '../lib/nativePlatform'
 import { takeMapsMode } from '../lib/mapsModeRequest'
 import { aircraftFamily, aircraftInfoRows, fetchAircraftPhoto, fetchAircraftRoute, fetchAircraftTrace } from '../lib/movementIcons'
+import { cachedSnapshot, loadSnapshot } from '../lib/snapshotClient'
+import { queryLocalFlock, rememberFlock } from '../lib/flockOffline'
 
 const GoodPhone = registerPlugin('GoodPhone')
 const API_BASE = getApiBase()
@@ -77,6 +78,7 @@ function plainFlockCluster(row, index) {
     count: Number.isFinite(count) ? count : 0,
     brands: Array.isArray(row?.brands) ? row.brands.map(String).slice(0, 3) : [],
     operators: Array.isArray(row?.operators) ? row.operators.map(String).slice(0, 2) : [],
+    camera: row?.camera ? plainFlockCamera(row.camera, 0) : null,
   }
 }
 
@@ -93,6 +95,7 @@ function plainWebcam(feature, index) {
     region: String(p.region || ''),
     image: String(p.image || ''),
     url: String(p.url || p.playerEmbed || ''),
+    stream: String(p.playerEmbed || ''),
     source: String(p.source || ''),
     lat,
     lon,
@@ -188,6 +191,93 @@ function compactGeoJson(fc, key, fallbackTitle) {
   return out
 }
 
+
+function usgsRows(payload) {
+  const features = Array.isArray(payload?.features) ? payload.features : []
+  return compactGeoJson({
+    features: features.map((f) => {
+      const p = f?.properties || {}
+      if (!f?.geometry) return null
+      return {
+        geometry: f.geometry,
+        properties: {
+          title: `M${Number(p.mag ?? p.magnitude ?? 0).toFixed(1)} · ${String(p.place || p.title || 'Earthquake')}`,
+          link: p.url || p.link || '',
+        },
+      }
+    }).filter(Boolean),
+  }, 'hazards', 'Earthquake').slice(0, 400)
+}
+
+function newsRows(payload, key, fallbackTitle) {
+  const features = (Array.isArray(payload?.features) ? payload.features : []).map((f) => {
+    const p = f?.properties || {}
+    if (!Array.isArray(f?.geometry?.coordinates)) return null
+    return {
+      geometry: f.geometry,
+      properties: {
+        title: `${String(p.source || fallbackTitle).slice(0, 24)}: ${String(p.title || '').slice(0, 60)}`,
+        link: p.link || p.url || '',
+      },
+    }
+  }).filter(Boolean)
+  return compactGeoJson({ features }, key, fallbackTitle).slice(0, 300)
+}
+
+function postRows(payload) {
+  const rows = Array.isArray(payload) ? payload : (Array.isArray(payload?.posts) ? payload.posts : [])
+  return compactGeoJson({
+    features: rows.map((row) => {
+      const coords = Array.isArray(row?.coordinates)
+        ? row.coordinates
+        : (Number.isFinite(Number(row?.lat)) && Number.isFinite(Number(row?.lon)) ? [Number(row.lon), Number(row.lat)] : null)
+      if (!coords) return null
+      return {
+        geometry: { type: 'Point', coordinates: coords },
+        properties: {
+          title: `${String(row?.displayName || 'X').slice(0, 24)}: ${String(row?.content || row?.title || '').slice(0, 60)}`,
+          link: row?.url || '',
+        },
+      }
+    }).filter(Boolean),
+  }, 'x', 'X post').slice(0, 300)
+}
+
+/** Snapshot first, then the live API; a published file beats a cold server. */
+async function snapshotFirst(names, mapPayload, liveUrl, liveMap, { retries = 2 } = {}) {
+  for (const name of names) {
+    const cached = cachedSnapshot(name)
+    if (cached) {
+      const rows = mapPayload(cached)
+      if (rows.length) return rows
+    }
+  }
+  for (const name of names) {
+    try {
+      const data = await loadSnapshot(name)
+      if (data) {
+        const rows = mapPayload(data)
+        if (rows.length) return rows
+      }
+    } catch { /* try the next source */ }
+  }
+  let lastError = null
+  for (let attempt = 0; attempt < retries; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, attempt === 1 ? 1200 : 3000))
+    try {
+      const res = await axios.get(`${API_BASE}${liveUrl}`, { timeout: 18000 })
+      const rows = liveMap(res.data)
+      if (rows.length) return rows
+    } catch (err) {
+      lastError = err
+    }
+  }
+  if (lastError) throw lastError
+  return []
+}
+
+const EMPTY_FC = { type: 'FeatureCollection', features: [] }
+
 export default function MobileMapsNative() {
   const navigate = useNavigate()
   const navigateRef = useRef(navigate)
@@ -218,7 +308,7 @@ export default function MobileMapsNative() {
     aircraftPhoto: null,
     aircraftLines: [],
     aircraftBusy: false,
-    layersOn: ['aoi', 'aircraft'],
+    layersOn: [],
     hazardsOn: false,
     mode: 'community',
     message: '',
@@ -240,83 +330,73 @@ export default function MobileMapsNative() {
       return rows
     }
     if (key === 'hazards') {
-      const res = await axios.get(`${API_BASE}/api/earthquakes`, { timeout: 15000 })
-      const features = Array.isArray(res.data?.features) ? res.data.features : (Array.isArray(res.data?.data?.features) ? res.data.data.features : [])
-      const fc = {
-        features: features.map((f) => ({
-          geometry: f.geometry,
-          properties: { title: `M${Number(f.properties?.mag ?? 0).toFixed(1)} · ${String(f.properties?.place || 'Earthquake')}`, link: '' },
-        })),
-      }
-      const rows = compactGeoJson(fc, key, 'Earthquake').slice(0, 200)
-      layerCache.current[key] = rows
+      const rows = await snapshotFirst(['earthquakes-feed'], usgsRows, '/api/earthquakes?limit=1000', usgsRows)
+      if (rows.length) layerCache.current[key] = rows
       return rows
     }
     if (key === 'conflicts') {
-      const [acled, gdelt] = await Promise.all([fetchAcledEvents().catch(() => null), fetchGdeltReports().catch(() => null)])
-      const rows = [...compactGeoJson(acled, key, 'Conflict'), ...compactGeoJson(gdelt, key, 'Report')].slice(0, 400)
-      layerCache.current[key] = rows
+      const rows = await snapshotFirst(
+        ['conflicts', 'conflict-gdelt', 'conflict-acled'],
+        (payload) => compactGeoJson(payload, key, 'Conflict').slice(0, 500),
+        '/api/conflicts',
+        (payload) => compactGeoJson(payload, key, 'Conflict').slice(0, 500),
+      )
+      if (rows.length) layerCache.current[key] = rows
       return rows
     }
     if (key === 'frontline') {
-      const res = await axios.get(`${API_BASE}/api/frontline`, { timeout: 20000 })
-      const rows = compactGeoJson(res.data?.map || res.data, key, 'Front line').slice(0, 120)
-      layerCache.current[key] = rows
+      const mapFront = (payload) => compactGeoJson(payload?.map || payload, key, 'Front line').slice(0, 160)
+      const rows = await snapshotFirst(['frontline'], mapFront, '/api/frontline', mapFront)
+      if (rows.length) layerCache.current[key] = rows
       return rows
     }
-    if (key === 'aircraft') return []
     if (key === 'news') {
-      const [news, osint] = await Promise.all([
-        axios.get(`${API_BASE}/api/news`, { timeout: 15000 }).catch(() => null),
-        axios.get(`${API_BASE}/api/osint`, { timeout: 15000 }).catch(() => null),
-      ])
-      const toFc = (payload) => ({
-        features: (payload?.data?.features || []).map((f) => {
-          const p = f.properties || {}
-          if (!Array.isArray(f.geometry?.coordinates)) return null
-          return {
-            geometry: f.geometry,
-            properties: {
-              title: `${String(p.source || 'News').slice(0, 24)}: ${String(p.title || '').slice(0, 60)}`,
-              link: p.link || '',
-            },
-          }
-        }).filter(Boolean),
-      })
-      const rows = [...compactGeoJson(toFc(news), key, 'News'), ...compactGeoJson(toFc(osint), key, 'Report')].slice(0, 300)
-      layerCache.current[key] = rows
+      const rows = await snapshotFirst(
+        ['news', 'osint'],
+        (payload) => newsRows(payload, key, 'News'),
+        '/api/news',
+        (payload) => newsRows(payload, key, 'News'),
+      )
+      if (rows.length) layerCache.current[key] = rows
       return rows
     }
     if (key === 'x') {
-      const res = await axios.get(`${API_BASE}/api/osint-x`, { params: { limit: 100 }, timeout: 15000 }).catch(() => null)
-      const rows = compactGeoJson({ features: (Array.isArray(res?.data) ? res.data : []).map((row) => {
-        const coords = Array.isArray(row.coordinates)
-          ? row.coordinates
-          : (Number.isFinite(Number(row.lat)) && Number.isFinite(Number(row.lon)) ? [Number(row.lon), Number(row.lat)] : null)
-        if (!coords) return null
-        return {
-          geometry: { type: 'Point', coordinates: coords },
-          properties: {
-            title: `${String(row.displayName || 'X').slice(0, 24)}: ${String(row.content || '').slice(0, 60)}`,
-            link: row.url || '',
-          },
-        }
-      }).filter(Boolean) }, key, 'X post').slice(0, 300)
-      layerCache.current[key] = rows
+      const rows = await snapshotFirst(
+        ['osint-x'],
+        postRows,
+        '/api/osint-x?limit=100',
+        postRows,
+      )
+      if (rows.length) layerCache.current[key] = rows
       return rows
     }
     return []
   }, [])
 
-  const loadAircraftLayer = useCallback(async () => {
+  const loadAircraftSnapshot = useCallback(async () => {
+    const mapRows = (payload) => (Array.isArray(payload?.features) ? payload.features : [])
+      .map(plainAircraft).filter(Boolean).slice(0, 400)
+    const cached = cachedSnapshot('aircraft')
+    if (cached) {
+      const rows = mapRows(cached)
+      if (rows.length) return rows
+    }
+    try {
+      const data = await loadSnapshot('aircraft')
+      if (data) {
+        const rows = mapRows(data)
+        if (rows.length) return rows
+      }
+    } catch { /* live fallback below */ }
     try {
       const fc = await fetchMilitaryAircraft()
-      const features = Array.isArray(fc?.features) ? fc.features : []
-      return features.map(plainAircraft).filter(Boolean).slice(0, 400)
+      return (Array.isArray(fc?.features) ? fc.features : []).map(plainAircraft).filter(Boolean).slice(0, 400)
     } catch {
       return []
     }
   }, [])
+
+  const loadAircraftLayer = useCallback(async () => loadAircraftSnapshot(), [loadAircraftSnapshot])
 
   const push = useCallback((patch, forcePresent = false) => {
     if (!alive.current) return
@@ -345,31 +425,68 @@ export default function MobileMapsNative() {
         if (mode === 'flock') {
           const z = Number.isFinite(Number(zoom)) ? Math.round(Number(zoom)) : viewZoom.current
           if (attempt === 0) push({ message: 'Loading Flock cameras…' })
-          const res = await axios.get(`${API_BASE}/api/flock/cameras`, {
-            params: { ...params, zoom: z, limit: 2000 },
-            timeout: 45000,
-          })
-          if (!alive.current || myTicket !== ticket.current) return
-          const data = res.data || {}
-          const cameras = (Array.isArray(data.cameras) ? data.cameras : []).map(plainFlockCamera).filter(Boolean)
-          const clusters = (Array.isArray(data.clusters) ? data.clusters : []).map(plainFlockCluster).filter(Boolean)
-          const matched = Number(data.matched ?? 0)
-          const empty = !cameras.length && !clusters.length
-          push({
-            cameras,
-            clusters,
-            clustered: Boolean(data.clustered),
-            cameraTotal: Number.isFinite(matched) ? matched : 0,
-            attribution: String(data.attribution || 'DeFlock / FlockHopper (OpenStreetMap contributors)'),
-            message: empty ? 'No Flock cameras in this view. Pan or zoom in.' : '',
-          })
-          return
+          try {
+            const res = await axios.get(`${API_BASE}/api/flock/cameras`, {
+              params: { ...params, zoom: z, limit: 2000 },
+              timeout: 45000,
+            })
+            if (!alive.current || myTicket !== ticket.current) return
+            const data = res.data || {}
+            rememberFlock(data)
+            const cameras = (Array.isArray(data.cameras) ? data.cameras : []).map(plainFlockCamera).filter(Boolean)
+            const clusters = (Array.isArray(data.clusters) ? data.clusters : []).map(plainFlockCluster).filter(Boolean)
+            const matched = Number(data.matched ?? 0)
+            const empty = !cameras.length && !clusters.length
+            push({
+              cameras,
+              clusters,
+              clustered: Boolean(data.clustered),
+              cameraTotal: Number.isFinite(matched) ? matched : 0,
+              attribution: String(data.attribution || 'DeFlock / FlockHopper (OpenStreetMap contributors)'),
+              message: empty ? 'No Flock cameras in this view. Pan or zoom in.' : '',
+            })
+            return
+          } catch (err) {
+            // The API is asleep: draw the cameras already on this phone.
+            if (!alive.current || myTicket !== ticket.current) return
+            const local = await queryLocalFlock({ ...params, zoom: z, limit: 2000 }).catch(() => null)
+            if (!alive.current || myTicket !== ticket.current) return
+            if (local) {
+              const cameras = (local.cameras || []).map(plainFlockCamera).filter(Boolean)
+              const clusters = (local.clusters || []).map(plainFlockCluster).filter(Boolean)
+              const empty = !cameras.length && !clusters.length
+              push({
+                cameras,
+                clusters,
+                clustered: Boolean(local.clustered),
+                cameraTotal: Number(local.matched || 0),
+                attribution: String(local.attribution || 'DeFlock / FlockHopper (OpenStreetMap contributors)'),
+                message: empty ? 'No Flock cameras in this view. Pan or zoom in.' : '',
+              })
+              return
+            }
+            throw err
+          }
         }
         if (mode === 'webcams') {
-          const res = await axios.get(`${API_BASE}/api/webcams`, { params: { ...params, limit: 60 }, timeout: 45000 })
+          if (attempt === 0) push({ message: 'Loading live webcams…' })
+          const mapCameras = (payload) => (Array.isArray(payload?.features) ? payload.features : [])
+            .map(plainWebcam).filter(Boolean)
+            .filter((row) => row.lat >= params.minLat && row.lat <= params.maxLat && row.lon >= params.minLon && row.lon <= params.maxLon)
+            .slice(0, 60)
+          let rows = []
+          const cached = cachedSnapshot('webcams')
+          if (cached) rows = mapCameras(cached)
+          if (!rows.length) {
+            const snapshot = await loadSnapshot('webcams').catch(() => null)
+            if (snapshot) rows = mapCameras(snapshot)
+          }
+          if (!rows.length) {
+            const res = await axios.get(`${API_BASE}/api/webcams`, { params: { ...params, limit: 60 }, timeout: 20000 })
+            if (!alive.current || myTicket !== ticket.current) return
+            rows = mapCameras(res.data)
+          }
           if (!alive.current || myTicket !== ticket.current) return
-          const features = Array.isArray(res.data?.features) ? res.data.features : []
-          const rows = features.map(plainWebcam).filter(Boolean).slice(0, 60)
           push({ webcams: rows, message: rows.length ? '' : 'No live webcams in this view. Zoom in or pan.' })
           return
         }
@@ -495,34 +612,61 @@ export default function MobileMapsNative() {
         return
       }
       if (type === 'layers') {
-        const on = (Array.isArray(event.on) ? event.on : ['aoi']).map(String).filter((key) => LAYERS.includes(key))
+        const on = (Array.isArray(event.on) ? event.on : []).map(String).filter((key) => LAYERS.includes(key))
         const withAircraft = on.includes('aircraft')
-        try {
-          const generic = on.filter((key) => key !== 'aircraft')
-          const [settled, aircraft] = await Promise.all([
-            Promise.all(generic.map((key) => loadLayer(key).catch(() => []))),
-            withAircraft ? loadAircraftLayer() : Promise.resolve([]),
-          ])
-          push(withAircraft
-            ? {
-              features: settled.flat().slice(0, 900),
-              layersOn: on,
-              aircraft,
-              aircraftLines: state.current.aircraftLines,
-              message: aircraft.length ? '' : 'The military aircraft feed is not answering right now.',
-            }
-            : {
-              features: settled.flat().slice(0, 900),
-              layersOn: on,
-              aircraft: [],
-              aircraftLines: [],
-              aircraftPhoto: null,
-              aircraftBusy: false,
-              message: '',
-            })
-        } catch {
-          push({ layersOn: on, message: 'One of the layers is not answering right now.' })
+        if (!on.length) {
+          push({
+            features: [],
+            layersOn: [],
+            aircraft: [],
+            aircraftLines: [],
+            aircraftPhoto: null,
+            aircraftBusy: false,
+            message: '',
+          })
+          return
         }
+        push({ layersOn: on, message: withAircraft ? 'Loading layers and aircraft…' : 'Loading map layers…' })
+        const generic = on.filter((key) => key !== 'aircraft')
+        const results = await Promise.allSettled([
+          ...generic.map((key) => loadLayer(key)),
+          withAircraft ? loadAircraftLayer() : Promise.resolve([]),
+        ])
+        if (!alive.current) return
+        const rows = []
+        const failed = []
+        results.forEach((result, index) => {
+          if (result.status === 'fulfilled') rows.push(...result.value)
+          else failed.push(index < generic.length ? generic[index] : 'aircraft')
+        })
+        const aircraft = withAircraft && results[results.length - 1].status === 'fulfilled'
+          ? results[results.length - 1].value
+          : []
+        const message = failed.length
+          ? `${failed.map((key) => key === 'x' ? 'X posts' : key === 'news' ? 'News' : key === 'hazards' ? 'Earthquakes' : key === 'conflicts' ? 'Conflicts' : key === 'frontline' ? 'Frontline' : key === 'aircraft' ? 'Aircraft' : key).join(', ')} did not answer. Move the map or turn the layer off and on to retry.`
+          : (!withAircraft || aircraft.length ? '' : 'The military aircraft feed is not answering right now.')
+        // Keep what did load, and remember only the layers that answered.
+        if (results.length && rows.length) {
+          push({
+            features: rows.slice(0, 900),
+            layersOn: on,
+            aircraft,
+            aircraftLines: withAircraft ? state.current.aircraftLines : [],
+            aircraftPhoto: withAircraft ? state.current.aircraftPhoto : null,
+            aircraftBusy: false,
+            message,
+          })
+          return
+        }
+        push({
+          layersOn: on,
+          features: [],
+          aircraft,
+          aircraftLines: [],
+          aircraftPhoto: null,
+          aircraftBusy: false,
+          message: message || 'Those layers have nothing to show right now.',
+        })
         return
       }
       if (type === 'saveAoi') {
@@ -564,13 +708,23 @@ export default function MobileMapsNative() {
           push({ hazards: [] })
           return
         }
+        push({ message: 'Loading earthquakes…' })
         try {
-          const res = await axios.get(`${API_BASE}/api/earthquakes`, { timeout: 15000 })
-          const features = Array.isArray(res.data?.features) ? res.data.features : (Array.isArray(res.data?.data?.features) ? res.data.data.features : [])
-          const hazards = features.map(plainHazard).filter(Boolean).slice(0, 80)
+          let features = null
+          const cached = cachedSnapshot('earthquakes-feed')
+          if (cached) features = cached.features
+          if (!features) {
+            const snapshot = await loadSnapshot('earthquakes-feed').catch(() => null)
+            if (snapshot) features = snapshot.features
+          }
+          if (!features) {
+            const res = await axios.get(`${API_BASE}/api/earthquakes`, { timeout: 15000 })
+            features = Array.isArray(res.data?.features) ? res.data.features : (Array.isArray(res.data?.data?.features) ? res.data.data.features : [])
+          }
+          const hazards = (Array.isArray(features) ? features : []).map(plainHazard).filter(Boolean).slice(0, 80)
           push({ hazards, message: hazards.length ? '' : 'No earthquakes came back just now.' })
         } catch {
-          push({ hazards: [], message: 'The earthquake layer is not answering right now.' })
+          push({ hazards: [], message: 'The earthquake layer is not answering right now. Toggle it to retry.' })
         }
         return
       }

@@ -1,5 +1,6 @@
 import AccountWorkspace from '../features/accounts/AccountWorkspace'
 import { AuthPanel, useSuperMapAccount } from '../features/accounts/SuperMapAccounts'
+import LoadingBar from '../components/LoadingBar'
 
 /**
  * The account page on a phone.
@@ -16,7 +17,7 @@ export default function MobileAccount() {
   if (!authReady) {
     return (
       <div className="mob-account mob-account--wait">
-        <p className="mob-card-text">Checking your account…</p>
+        <div className="mob-load-card"><LoadingBar label="Checking your account…" /></div>
       </div>
     )
   }

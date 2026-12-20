@@ -1,4 +1,5 @@
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   deleteField,
@@ -844,6 +845,376 @@ export function subscribeTyping(conversationIdValue, cb) {
     },
     () => cb([]),
   )
+}
+
+/** A group, a public room or a request: one conversation model for all three. */
+const GROUP_EMOJI = '👥'
+const ROOM_EMOJI = '🌐'
+
+function profileOf(user) {
+  return {
+    displayName: String(user?.displayName || 'Anonymous').slice(0, 80),
+    emoji: String(user?.emoji || '◈').slice(0, 8),
+    handle: personHandle(user),
+    presence: String(user?.presence || 'offline'),
+    bulletinTagline: String(user?.bulletinTagline || '').slice(0, 120),
+  }
+}
+
+function membersOf(list) {
+  const out = {}
+  for (const user of list || []) {
+    if (!user?.uid) continue
+    out[user.uid] = profileOf(user)
+  }
+  return out
+}
+
+/** Make a group chat with two or more people, including yourself. */
+export async function createGroupConversation({ from, members = [], name, emoji = GROUP_EMOJI }) {
+  const title = String(name || '').trim().slice(0, 80)
+  if (!from?.uid) return { ok: false, error: 'Sign in to make a group.' }
+  const others = (Array.isArray(members) ? members : []).filter((row) => row?.uid && row.uid !== from.uid)
+  if (!title) return { ok: false, error: 'Give the group a name.' }
+  if (!others.length) return { ok: false, error: 'Pick at least one person for the group.' }
+  const unique = []
+  const seen = new Set([from.uid])
+  for (const row of others) {
+    if (seen.has(row.uid)) continue
+    seen.add(row.uid)
+    unique.push(row)
+  }
+  const id = `group_${uid()}`
+  const memberUids = [from.uid, ...unique.map((row) => row.uid)].sort()
+  const membersMap = membersOf([from, ...unique])
+  const now = Date.now()
+  const unread = Object.fromEntries(memberUids.map((row) => [row, 0]))
+  const box = Object.fromEntries(memberUids.map((row) => [row, 'inbox']))
+  const docData = {
+    kind: 'group',
+    name: title,
+    emoji: String(emoji || GROUP_EMOJI).slice(0, 8),
+    memberUids,
+    members: membersMap,
+    createdBy: from.uid,
+    unread,
+    box,
+    lastBody: '',
+    updatedAtMs: now,
+  }
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    store.conversations.push({ id, ...docData })
+    writeStore(store)
+    return { ok: true, id }
+  }
+  try {
+    await setDoc(doc(firestore, 'conversations', id), { ...docData, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+    await setDoc(doc(firestore, 'conversations', id), { memberUids, members: membersMap }, { merge: true })
+    return { ok: true, id }
+  } catch (error) {
+    return { ok: false, error: error.message || 'Could not make that group.' }
+  }
+}
+
+/** A public room anyone can read and any signed-in account can post in. */
+export async function createPublicRoom({ from, name, description = '', emoji = ROOM_EMOJI }) {
+  const title = String(name || '').trim().slice(0, 80)
+  if (!from?.uid) return { ok: false, error: 'Sign in to make a room.' }
+  if (!title) return { ok: false, error: 'Give the room a name.' }
+  const id = `room_${uid()}`
+  const now = Date.now()
+  const docData = {
+    kind: 'room',
+    visibility: 'public',
+    name: title,
+    description: String(description || '').trim().slice(0, 300),
+    emoji: String(emoji || ROOM_EMOJI).slice(0, 8),
+    memberUids: [from.uid],
+    members: membersOf([from]),
+    createdBy: from.uid,
+    unread: { [from.uid]: 0 },
+    box: { [from.uid]: 'inbox' },
+    lastBody: '',
+    updatedAtMs: now,
+  }
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    store.conversations.push({ id, ...docData })
+    writeStore(store)
+    return { ok: true, id }
+  }
+  try {
+    await setDoc(doc(firestore, 'conversations', id), { ...docData, createdAt: serverTimestamp(), updatedAt: serverTimestamp() })
+    return { ok: true, id }
+  } catch (error) {
+    return { ok: false, error: error.message || 'Could not make that room.' }
+  }
+}
+
+/** Every public room, newest activity first. */
+export function subscribePublicRooms(cb) {
+  const firestore = db()
+  if (!firestore) {
+    return subscribeLocal(
+      (store) => store.conversations
+        .filter((row) => row.kind === 'room' && row.visibility === 'public')
+        .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0)),
+      cb,
+    )
+  }
+  const q = query(
+    collection(firestore, 'conversations'),
+    where('kind', '==', 'room'),
+    where('visibility', '==', 'public'),
+    orderBy('updatedAtMs', 'desc'),
+    limit(50),
+  )
+  return onSnapshot(q, (snap) => {
+    cb(snap.docs.map((row) => ({ id: row.id, ...row.data() })))
+  }, () => cb([]))
+}
+
+export async function joinPublicRoom(conversationIdValue, user) {
+  if (!conversationIdValue || !user?.uid) return { ok: false, error: 'Sign in to join a room.' }
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    store.conversations = store.conversations.map((row) => {
+      if (row.id !== conversationIdValue) return row
+      const memberUids = [...new Set([...(row.memberUids || []), user.uid])]
+      return {
+        ...row,
+        memberUids,
+        members: { ...(row.members || {}), [user.uid]: profileOf(user) },
+        box: { ...(row.box || {}), [user.uid]: 'inbox' },
+        unread: { ...(row.unread || {}), [user.uid]: 0 },
+      }
+    })
+    writeStore(store)
+    return { ok: true }
+  }
+  try {
+    await updateDoc(doc(firestore, 'conversations', conversationIdValue), {
+      memberUids: arrayUnion(user.uid),
+      [`members.${user.uid}`]: profileOf(user),
+      [`box.${user.uid}`]: 'inbox',
+      [`unread.${user.uid}`]: 0,
+    })
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: error.message || 'Could not join that room.' }
+  }
+}
+
+export async function acceptConversationRequest(conversationIdValue, userUid) {
+  if (!conversationIdValue || !userUid) return { ok: false }
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    store.conversations = store.conversations.map((row) => (
+      row.id === conversationIdValue
+        ? { ...row, requests: { ...(row.requests || {}), [userUid]: false }, box: { ...(row.box || {}), [userUid]: 'inbox' } }
+        : row
+    ))
+    writeStore(store)
+    return { ok: true }
+  }
+  await updateDoc(doc(firestore, 'conversations', conversationIdValue), {
+    [`requests.${userUid}`]: false,
+    [`box.${userUid}`]: 'inbox',
+  }).catch(() => {})
+  return { ok: true }
+}
+
+export async function declineConversationRequest(conversationIdValue, userUid) {
+  if (!conversationIdValue || !userUid) return { ok: false }
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    store.conversations = store.conversations.map((row) => (
+      row.id === conversationIdValue
+        ? { ...row, requests: { ...(row.requests || {}), [userUid]: false }, box: { ...(row.box || {}), [userUid]: 'archived' } }
+        : row
+    ))
+    writeStore(store)
+    return { ok: true }
+  }
+  await updateDoc(doc(firestore, 'conversations', conversationIdValue), {
+    [`requests.${userUid}`]: false,
+    [`box.${userUid}`]: 'archived',
+  }).catch(() => {})
+  return { ok: true }
+}
+
+/** Add or take back one reaction on a message. */
+export async function toggleReaction(conversationIdValue, messageId, emoji, userUid) {
+  const clean = String(emoji || '').trim().slice(0, 8)
+  if (!conversationIdValue || !messageId || !clean || !userUid) return { ok: false }
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    let next = []
+    store.messages = store.messages.map((row) => {
+      if (row.id !== messageId || row.conversationId !== conversationIdValue) return row
+      const reactions = { ...(row.reactions || {}) }
+      const uids = Array.isArray(reactions[clean]) ? [...reactions[clean]] : []
+      const at = uids.indexOf(userUid)
+      if (at >= 0) uids.splice(at, 1)
+      else uids.push(userUid)
+      if (uids.length) reactions[clean] = uids
+      else delete reactions[clean]
+      next = reactions
+      return { ...row, reactions }
+    })
+    writeStore(store)
+    return { ok: true, reactions: next }
+  }
+  try {
+    const ref = doc(firestore, 'conversations', conversationIdValue, 'messages', messageId)
+    const snap = await getDoc(ref)
+    const current = snap.exists() ? (snap.data()?.reactions || {}) : {}
+    const reactions = { ...current }
+    const uids = Array.isArray(reactions[clean]) ? [...reactions[clean]] : []
+    const at = uids.indexOf(userUid)
+    if (at >= 0) uids.splice(at, 1)
+    else uids.push(userUid)
+    if (uids.length) reactions[clean] = uids
+    else delete reactions[clean]
+    await updateDoc(ref, { reactions })
+    return { ok: true, reactions }
+  } catch (error) {
+    return { ok: false, error: error.message || 'Could not react.' }
+  }
+}
+
+/**
+ * Send in any conversation: a direct chat, a group or a public room.
+ * Photos, files and voice notes upload beside the message; text may be empty
+ * when there is an attachment or an item card.
+ */
+export async function sendConversationMessage({
+  from,
+  conversation,
+  body,
+  item,
+  photo,
+  file,
+  voice,
+  expiresInMs,
+  request = false,
+}) {
+  if (!from?.uid || !conversation?.id) return { ok: false, error: 'Pick a chat first.' }
+  const text = String(body || '').trim().slice(0, 4000)
+  const card = item?.title ? {
+    title: String(item.title).slice(0, 180),
+    summary: String(item.summary || '').slice(0, 300),
+    url: item.url || null,
+    type: item.type || 'article',
+  } : null
+  const attachment = photo || file || voice || null
+  if (!text && !card && !attachment) return { ok: false, error: 'Write a message.' }
+  const id = conversation.id
+  const now = Date.now()
+  const memberUids = [...new Set([...(conversation.memberUids || []), from.uid].filter(Boolean))].sort()
+  const kind = conversation.kind === 'group' || conversation.kind === 'room' ? conversation.kind : 'dm'
+  const isRoom = kind === 'room'
+  const ttl = attachment ? normalizeMediaMs(expiresInMs) : normalizeDisappearMs(expiresInMs)
+  const messageId = uid()
+  const firestore = db()
+  if (attachment && !firestore) return { ok: false, error: 'Photos, files and voice notes need the live account database.' }
+  let media = null
+  if (attachment) {
+    const uploadKind = photo ? 'image' : voice ? 'voice' : 'file'
+    const uploaded = await uploadChatMedia({
+      conversationId: id,
+      messageId,
+      file: attachment,
+      memberUids: [from.uid, ...memberUids.filter((row) => row !== from.uid)],
+      kind: uploadKind,
+      name: attachment.name || (photo ? 'Photo.jpg' : ''),
+      durationMs: Number(voice?.durationMs) || 0,
+    })
+    if (!uploaded.ok) return uploaded
+    media = uploaded.media
+  }
+  const fallbackBody = photo ? 'Photo' : voice ? 'Voice note' : file ? `File: ${file.name || 'Attachment'}` : (card ? `Sent “${card.title}”` : '')
+  const message = {
+    id: messageId,
+    conversationId: id,
+    fromUid: from.uid,
+    senderName: String(from.displayName || 'Anonymous').slice(0, 80),
+    senderEmoji: String(from.emoji || '◈').slice(0, 8),
+    senderHandle: personHandle(from),
+    body: text || fallbackBody,
+    ...(card ? { item: card } : {}),
+    ...(media ? { media } : {}),
+    createdAtMs: now,
+    ...(ttl ? { expiresAtMs: now + ttl } : {}),
+  }
+  if (!firestore) {
+    const store = readStore()
+    let convo = store.conversations.find((row) => row.id === id)
+    if (!convo) {
+      convo = {
+        id,
+        kind,
+        memberUids,
+        members: membersOf([from]),
+        unread: {},
+        box: {},
+        name: conversation.name || 'Chat',
+      }
+      store.conversations.push(convo)
+    }
+    convo.updatedAtMs = now
+    convo.lastBody = message.body.slice(0, 140)
+    convo.lastSender = message.senderName
+    convo.unread = { ...(convo.unread || {}) }
+    for (const uidValue of memberUids) {
+      if (uidValue !== from.uid) convo.unread[uidValue] = (convo.unread[uidValue] || 0) + 1
+    }
+    convo.box = { ...(convo.box || {}), [from.uid]: 'inbox' }
+    store.messages = [...store.messages, message]
+    writeStore(store)
+    return { ok: true, id, messageId }
+  }
+  const convoRef = doc(firestore, 'conversations', id)
+  try {
+    await setDoc(convoRef, {
+      kind,
+      ...(kind === 'room' ? { visibility: 'public', name: String(conversation.name || 'Room').slice(0, 80), emoji: String(conversation.emoji || ROOM_EMOJI).slice(0, 8), description: String(conversation.description || '').slice(0, 300) } : {}),
+      ...(kind === 'group' ? { name: String(conversation.name || 'Group').slice(0, 80), emoji: String(conversation.emoji || GROUP_EMOJI).slice(0, 8) } : {}),
+      memberUids,
+      createdBy: conversation.createdBy || from.uid,
+      updatedAtMs: now,
+      lastBody: message.body.slice(0, 140),
+      lastSender: message.senderName,
+      updatedAt: serverTimestamp(),
+    }, { merge: true })
+    const extra = {
+      [`box.${from.uid}`]: 'inbox',
+      [`members.${from.uid}`]: profileOf(from),
+    }
+    for (const uidValue of memberUids) {
+      if (uidValue === from.uid) continue
+      if (!isRoom) extra[`unread.${uidValue}`] = increment(1)
+    }
+    if (request && kind === 'dm' && memberUids.length === 2) {
+      const other = memberUids.find((row) => row !== from.uid)
+      if (other) extra[`requests.${other}`] = true
+    }
+    await updateDoc(convoRef, extra)
+    await setDoc(doc(firestore, 'conversations', id, 'messages', message.id), {
+      ...message,
+      createdAt: serverTimestamp(),
+    })
+    return { ok: true, id, messageId }
+  } catch (error) {
+    return { ok: false, error: error.message || 'The message did not go through.' }
+  }
 }
 
 export async function fileReport({ reporter, reason, note, item, suggestedScore }) {

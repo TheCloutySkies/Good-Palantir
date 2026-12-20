@@ -1,0 +1,98 @@
+/* The accent swatches, light/dark and text size controls. */
+
+.look-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 0;
+}
+.look-block h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+.look-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.look-row-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mob-dim, var(--y2k-text-muted, #6c6c70));
+}
+
+.look-accents {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.look-swatch,
+.look-custom {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(127, 127, 127, 0.45);
+  background: var(--look-swatch, #0a84ff);
+  cursor: pointer;
+  position: relative;
+}
+.look-swatch.is-on {
+  outline: 2px solid var(--mob-accent, var(--y2k-accent, #0a84ff));
+  outline-offset: 2px;
+}
+.look-custom {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: conic-gradient(#ff375f, #ff9f0a, #32d74b, #0a84ff, #a78bfa, #ff375f);
+}
+.look-custom input[type='color'] {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+  position: absolute;
+  inset: 0;
+}
+
+.look-seg {
+  display: inline-flex;
+  gap: 4px;
+}
+.look-seg button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--mob-line, var(--y2k-border, #c9c9c9));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, sans-serif;
+  cursor: pointer;
+}
+.look-seg button.is-on {
+  background: var(--mob-accent, var(--y2k-accent, #0a84ff));
+  border-color: transparent;
+  color: #fff;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
