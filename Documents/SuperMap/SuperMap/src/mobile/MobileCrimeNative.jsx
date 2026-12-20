@@ -13,6 +13,7 @@ import { useThielBotClient } from '../lib/thielbotClient'
 import { getApiBase } from '../lib/homeBootstrap'
 import { isNativeApp } from '../lib/nativePlatform'
 import { buildCrimeStateChoropleth } from '../services/crimeLayers'
+import { loadCrimeBootstrap, refreshCrimeBootstrap } from '../lib/crimeCache'
 
 const GoodPhone = registerPlugin('GoodPhone')
 const API_BASE = getApiBase()
@@ -98,31 +99,6 @@ function plainPolygons(fc) {
   return out
 }
 
-function metroMarkers(rows) {
-  const map = new Map()
-  for (const row of Array.isArray(rows) ? rows : []) {
-    const lat = Number(row?.lat ?? row?.latitude)
-    const lon = Number(row?.lon ?? row?.longitude)
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue
-    const metro = Array.isArray(row?.metros) && row.metros[0] ? String(row.metros[0]) : String(row?.state || 'us')
-    const entry = map.get(metro) || { id: metro, count: 0, lat: 0, lon: 0 }
-    entry.count += 1
-    entry.lat += lat
-    entry.lon += lon
-    map.set(metro, entry)
-  }
-  return [...map.values()]
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 120)
-    .map((row) => ({
-      id: row.id,
-      metro: row.id.replace(/-/g, ' ').replace(/\b[a-z]/g, (ch) => ch.toUpperCase()),
-      count: row.count,
-      lat: row.lat / row.count,
-      lon: row.lon / row.count,
-    }))
-}
-
 export default function MobileCrimeNative() {
   const navigate = useNavigate()
   const navigateRef = useRef(navigate)
@@ -170,10 +146,111 @@ export default function MobileCrimeNative() {
     }
   }
 
+  function applyBootstrap(boot) {
+    if (!boot) return false
+    const nextStats = boot.stats && typeof boot.stats === 'object' ? boot.stats : null
+    const nextTrends = (Array.isArray(boot.trends) ? boot.trends : []).map((row) => ({
+      year: Number(row?.year || 0),
+      violentRate: Number(row?.violentRate ?? 0),
+      homicideRate: Number(row?.homicideRate ?? 0),
+      propertyRate: Number(row?.propertyRate ?? 0),
+    })).filter((row) => row.year)
+    const nextTypes = (Array.isArray(boot.types) ? boot.types : []).map((row, index) => {
+      const historyRows = Array.isArray(row?.nationalHistory) ? row.nationalHistory : []
+      const history = historyRows.map((point) => ({
+        year: Number(point?.year || 0),
+        rate: Number(point?.rate ?? 0),
+        count: Number(point?.count ?? 0),
+      })).filter((point) => point.year > 0)
+      const last = history[history.length - 1] || {}
+      return {
+        id: String(row?.slug || row?.key || `type-${index}`),
+        name: String(row?.name || 'Crime'),
+        rate: Number(last.rate ?? 0),
+        count: Number(last.count ?? 0),
+        year: Number(last.year ?? 0),
+        category: String(row?.category || ''),
+        isTotal: Boolean(row?.isTotal),
+        history,
+      }
+    }).filter((row) => row.name)
+    const nextStates = (Array.isArray(boot.states) ? boot.states : []).map(plainState).filter((row) => row.abbr)
+    const nextHomicide = (Array.isArray(boot.homicide?.weaponBreakdown) ? boot.homicide.weaponBreakdown : [])
+      .map((row) => ({
+        name: String(row?.weapon || 'Weapon'),
+        count: Number(row?.count ?? 0),
+        pct: Number(row?.pct ?? 0),
+        subtotal: Boolean(row?.subtotal),
+        group: String(row?.group || 'other'),
+      }))
+    const nextArrests = (Array.isArray(boot.arrests?.nationalEstimates) ? boot.arrests.nationalEstimates : [])
+      .map((row) => ({ offense: String(row?.offense || 'Offense'), total: Number(row?.total ?? 0) }))
+    const nextHate = (Array.isArray(boot.hate) ? boot.hate : [])
+      .filter((row) => Number(row?.totalIncidents) > 0)
+      .sort((a, b) => Number(b.totalIncidents) - Number(a.totalIncidents))
+      .slice(0, 8)
+      .map((row) => ({ state: String(row?.state || 'State'), total: Number(row?.totalIncidents ?? 0) }))
+    const nextMarkers = (Array.isArray(boot.metroMarkers) ? boot.metroMarkers : []).map((row) => ({
+      id: String(row?.id || row?.metro || 'us'),
+      metro: String(row?.metro || row?.name || row?.id || 'United States').replace(/-/g, ' ').replace(/\b[a-z]/g, (ch) => ch.toUpperCase()),
+      count: Number(row?.count || 0),
+      lat: Number(row?.lat || 0),
+      lon: Number(row?.lon || 0),
+    })).filter((row) => Number.isFinite(row.lat) && Number.isFinite(row.lon))
+    const n = nextStats?.national2024 || {}
+    const metrics = nextStats ? [
+      { label: 'Violent crime rate', value: `${Number(n.violentRate ?? 0).toFixed(1)} per 100k` },
+      { label: 'Homicide rate', value: `${Number(n.homicideRate ?? 0).toFixed(2)} per 100k` },
+      { label: 'Property crime rate', value: `${Number(n.propertyRate ?? 0).toFixed(1)} per 100k` },
+      { label: 'Population', value: Number(n.population ?? 0).toLocaleString() },
+      { label: 'Violent crimes', value: Number(n.violentCrime ?? 0).toLocaleString() },
+      { label: 'Homicides', value: Number(n.homicide ?? 0).toLocaleString() },
+    ] : []
+    const ok = nextStates.length > 0 || nextStats
+    if (!ok) return false
+    push({
+      stats: nextStats,
+      metrics,
+      trends: nextTrends,
+      types: nextTypes,
+      homicide: nextHomicide,
+      weaponYear: Number(boot.homicide?.weaponYear || 0),
+      weaponTotal: Number(boot.homicide?.weaponTotal || 0),
+      dataYear: Number(n.year || 0),
+      arrests: nextArrests,
+      hate: nextHate,
+      states: nextStates,
+      metroMarkers: nextMarkers,
+      polygons: boot.polygons?.features?.length ? plainPolygons(boot.polygons) : base.current.polygons,
+      updated: String(nextStats?.lastUpdated || boot.generatedAt || ''),
+      state: 'live',
+      error: '',
+    })
+    if (!boot.polygons?.features?.length && !base.current.polygons.length) {
+      buildCrimeStateChoropleth('violentRate')
+        .then((shapes) => {
+          if (alive.current) push({ polygons: plainPolygons(shapes) })
+        })
+        .catch(() => {})
+    }
+    return true
+  }
+
   async function loadBase() {
     push({ state: 'loading', error: '' })
     try {
-      const [stats, trends, types, states, homicide, arrests, hate, markers] = await Promise.all([
+      const cached = await loadCrimeBootstrap()
+      const painted = applyBootstrap(cached)
+      // Refresh quietly in the background; the screen is already usable.
+      refreshCrimeBootstrap().then((fresh) => {
+        if (!alive.current || !fresh) return
+        if (cached && fresh.generatedAt && fresh.generatedAt === cached.generatedAt) return
+        applyBootstrap(fresh)
+      }).catch(() => {})
+      if (painted) return
+    } catch { /* fall through to the endpoint path */ }
+    try {
+      const [stats, trends, types, states, homicide, arrests, hate] = await Promise.all([
         getJson('/api/crime/stats').catch(() => null),
         getJson('/api/crime/national-trends').catch(() => null),
         getJson('/api/crime/types').catch(() => null),
@@ -181,85 +258,19 @@ export default function MobileCrimeNative() {
         getJson('/api/crime/homicide').catch(() => null),
         getJson('/api/crime/arrests').catch(() => null),
         getJson('/api/crime/hate-crime').catch(() => null),
-        getJson('/api/crime/sex-offenders/markers').catch(() => null),
       ])
-      const nextStats = stats?.data || null
-      const nextTrends = (Array.isArray(trends?.data) ? trends.data : []).map((row) => ({
-        year: Number(row?.year || 0),
-        violentRate: Number(row?.violentRate ?? 0),
-        homicideRate: Number(row?.homicideRate ?? 0),
-        propertyRate: Number(row?.propertyRate ?? 0),
-      })).filter((row) => row.year)
-      const nextTypes = (Array.isArray(types?.data) ? types.data : []).map((row, index) => {
-        const historyRows = Array.isArray(row?.nationalHistory) ? row.nationalHistory : []
-        const history = historyRows.map((point) => ({
-          year: Number(point?.year || 0),
-          rate: Number(point?.rate ?? 0),
-          count: Number(point?.count ?? 0),
-        })).filter((point) => point.year > 0)
-        const last = history[history.length - 1] || {}
-        return {
-          id: String(row?.slug || row?.key || `type-${index}`),
-          name: String(row?.name || 'Crime'),
-          rate: Number(last.rate ?? 0),
-          count: Number(last.count ?? 0),
-          year: Number(last.year ?? 0),
-          category: String(row?.category || ''),
-          isTotal: Boolean(row?.isTotal),
-          history,
-        }
-      }).filter((row) => row.name)
-      const nextStates = (Array.isArray(states?.data) ? states.data : []).map(plainState).filter((row) => row.abbr)
-      const nextHomicide = (Array.isArray(homicide?.data?.weaponBreakdown) ? homicide.data.weaponBreakdown : [])
-        .map((row) => ({
-          name: String(row?.weapon || 'Weapon'),
-          count: Number(row?.count ?? 0),
-          pct: Number(row?.pct ?? 0),
-          subtotal: Boolean(row?.subtotal),
-          group: String(row?.group || 'other'),
-        }))
-      const nextArrests = (Array.isArray(arrests?.data?.nationalEstimates) ? arrests.data.nationalEstimates : [])
-        .map((row) => ({ offense: String(row?.offense || 'Offense'), total: Number(row?.total ?? 0) }))
-      const nextHate = (Array.isArray(hate?.data) ? hate.data : [])
-        .filter((row) => Number(row?.totalIncidents) > 0)
-        .sort((a, b) => Number(b.totalIncidents) - Number(a.totalIncidents))
-        .slice(0, 8)
-        .map((row) => ({ state: String(row?.state || 'State'), total: Number(row?.totalIncidents ?? 0) }))
-      const nextMarkers = metroMarkers(markers?.data)
-      const n = nextStats?.national2024 || {}
-      const metrics = nextStats ? [
-        { label: 'Violent crime rate', value: `${Number(n.violentRate ?? 0).toFixed(1)} per 100k` },
-        { label: 'Homicide rate', value: `${Number(n.homicideRate ?? 0).toFixed(2)} per 100k` },
-        { label: 'Property crime rate', value: `${Number(n.propertyRate ?? 0).toFixed(1)} per 100k` },
-        { label: 'Population', value: Number(n.population ?? 0).toLocaleString() },
-        { label: 'Violent crimes', value: Number(n.violentCrime ?? 0).toLocaleString() },
-        { label: 'Homicides', value: Number(n.homicide ?? 0).toLocaleString() },
-      ] : []
-      const ok = nextStates.length > 0 || nextStats
-      push({
-        stats: nextStats,
-        metrics,
-        trends: nextTrends,
-        types: nextTypes,
-        homicide: nextHomicide,
-        weaponYear: Number(homicide?.data?.weaponYear || 0),
-        weaponTotal: Number(homicide?.data?.weaponTotal || 0),
-        dataYear: Number(n.year || 0),
-        arrests: nextArrests,
-        hate: nextHate,
-        states: nextStates,
-        metroMarkers: nextMarkers,
-        updated: String(nextStats?.lastUpdated || ''),
-        state: ok ? 'live' : 'failed',
-        error: ok ? '' : 'Crime Data is not answering right now.',
+      const ok = applyBootstrap({
+        stats: stats?.data || null,
+        trends: Array.isArray(trends?.data) ? trends.data : [],
+        types: Array.isArray(types?.data) ? types.data : [],
+        states: Array.isArray(states?.data) ? states.data : [],
+        homicide: homicide?.data || null,
+        arrests: arrests?.data || null,
+        hate: Array.isArray(hate?.data) ? hate.data : [],
+        metroMarkers: base.current.metroMarkers,
+        polygons: null,
       })
-      // The state shapes come from a public boundary file, so they are read
-      // after the figures are already on screen.
-      buildCrimeStateChoropleth('violentRate')
-        .then((shapes) => {
-          if (alive.current) push({ polygons: plainPolygons(shapes) })
-        })
-        .catch(() => {})
+      if (!ok) push({ state: 'failed', error: 'Crime Data is not answering right now.' })
     } catch {
       push({ state: 'failed', error: 'Crime Data is not answering right now.' })
     }

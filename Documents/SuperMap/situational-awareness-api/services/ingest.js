@@ -186,6 +186,27 @@ function eventToFeature(event) {
     props.risk_delta = raw.risk_delta ?? undefined
     props.alertLevel = risk_score >= 4 ? 'high' : risk_score >= 3 ? 'medium' : 'low'
   }
+  // Structured earthquake fields travel with the feature, not only in raw_data.
+  // Older snapshots stored magnitude only inside the title; clients parse it then.
+  if (raw.mag != null || raw.magnitude != null) {
+    const mag = Number(raw.mag ?? raw.magnitude)
+    if (Number.isFinite(mag)) props.mag = mag
+  }
+  if (raw.place) props.place = String(raw.place).slice(0, 160)
+  if (raw.depth != null) {
+    const depth = Number(raw.depth)
+    if (Number.isFinite(depth)) props.depth = depth
+  }
+  if (raw.tsunami != null) props.tsunami = Boolean(raw.tsunami)
+  if (raw.felt != null && Number.isFinite(Number(raw.felt))) props.felt = Number(raw.felt)
+  if (raw.sig != null && Number.isFinite(Number(raw.sig))) props.sig = Number(raw.sig)
+  if (raw.mmi != null && Number.isFinite(Number(raw.mmi))) props.mmi = Number(raw.mmi)
+  if (raw.status) props.eventStatus = String(raw.status).slice(0, 40)
+  if (raw.detail) props.detailUrl = String(raw.detail).slice(0, 400)
+  if (raw.geometry && raw.geometry.coordinates && raw.geometry.coordinates.length >= 3) {
+    const depth = Number(raw.geometry.coordinates[2])
+    if (Number.isFinite(depth) && props.depth == null) props.depth = depth
+  }
   if (tags.length) props.tags = tags
   if (event.lat != null && event.lon != null) {
     return {

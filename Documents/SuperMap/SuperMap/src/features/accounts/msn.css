@@ -670,7 +670,8 @@
 .msn-chip {
   padding: 1px 6px;
   border: 1px solid var(--msn-border);
-  background: #fff;
+  border-radius: 4px;
+  background: transparent;
   color: var(--msn-input-ink);
   font: 10px Tahoma, Verdana, sans-serif;
 }
@@ -899,14 +900,21 @@
 
 /* The full chat app: groups, public rooms, requests, attachments, reactions
    and the message settings dialog. */
-.msn-tabs { display: flex; gap: 4px; margin: 8px 0 6px; }
-.msn-tabs button {
-  flex: 1 1 0; min-height: 28px; padding: 0 8px;
-  border: 1px solid var(--xp-hilite, #8f8f8f);
-  border-radius: 4px; background: transparent; color: inherit;
-  font: 600 12px/1 Tahoma, "Segoe UI", sans-serif; cursor: pointer;
+.msn-tabs {
+  display: flex; gap: 18px; margin: 8px 0 6px;
+  border-bottom: 1px solid var(--xp-hilite, #8f8f8f);
 }
-.msn-tabs button.is-on { background: var(--xp-sel, #316ac5); border-color: transparent; color: #fff; }
+.msn-tabs button {
+  flex: 0 0 auto; min-height: 34px; padding: 8px 2px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  margin-bottom: -1px;
+  background: transparent; color: inherit;
+  font: 500 12px/1 Tahoma, "Segoe UI", sans-serif; cursor: pointer;
+}
+.msn-tabs button.is-on {
+  background: transparent; border-bottom-color: var(--xp-sel, #316ac5);
+  color: var(--xp-sel, #316ac5); font-weight: 700;
+}
 .msn-add-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .msn-add--small { flex: 1 1 0; min-width: 84px; }
 .msn-panel {
@@ -939,11 +947,11 @@
 }
 .msn-reactions { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
 .msn-reaction, .msn-reaction-add {
-  min-height: 20px; padding: 0 6px; border: 1px solid var(--xp-hilite, #8f8f8f);
-  border-radius: 10px; background: rgba(127, 127, 127, 0.12); color: inherit;
+  min-height: 24px; padding: 0 7px; border: 1px solid var(--xp-hilite, #8f8f8f);
+  border-radius: 4px; background: transparent; color: inherit;
   font-size: 12px; line-height: 1; cursor: pointer;
 }
-.msn-reaction.is-mine { border-color: var(--xp-sel, #316ac5); background: rgba(49, 106, 197, 0.22); }
+.msn-reaction.is-mine { border-color: var(--xp-sel, #316ac5); color: var(--xp-sel, #316ac5); background: transparent; }
 .msn-reaction-bar { display: flex; gap: 3px; margin-top: 3px; opacity: 0.72; }
 .msn-reaction-add { font-size: 11px; }
 .msn-voice { display: flex; flex-direction: column; gap: 3px; }
@@ -958,3 +966,8 @@
 .msn-group-foot-profile { border: 0; background: transparent; padding: 0; cursor: pointer; }
 .msn-chip--live { border-color: #c33; color: #c33; }
 .msn-fmt.is-recording { color: #c33; font-weight: 700; }
+
+.msn-link { color: #0b4fb3; text-decoration: underline; overflow-wrap: anywhere; }
+.msn-settings-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.msn-settings-actions button { min-height: 32px; padding: 0 11px; border: 1px solid var(--xp-hilite, #8f8f8f); border-radius: 4px; background: transparent; color: inherit; font: 600 12px/1 Tahoma, sans-serif; cursor: pointer; }
+.msn-danger-btn { color: #b3261e; border-color: #b3261e !important; }

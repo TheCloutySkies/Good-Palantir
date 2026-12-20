@@ -70,6 +70,7 @@ struct RootView: View {
             // The phone's own look (dark by default) carries into every
             // presented screen, the web view included.
             GoodThemeApplier.apply(theme: prefs.theme, accent: prefs.accent)
+            GoodSetupPrewarm.start()
         }
         .onChange(of: prefs.customizeSeen) { seen in
             // Replay customization from Settings brings the flow back.

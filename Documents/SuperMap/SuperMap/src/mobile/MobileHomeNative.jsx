@@ -12,7 +12,7 @@ import { readHomeSnapshot, HOME_STATE, getApiBase } from '../lib/homeBootstrap'
 import { getHomeState, refreshHomeNow, startHomePolling, subscribeHome } from '../lib/homeStore'
 import { localCases } from '../features/batman/caseStore'
 import { useSuperMapAccount } from '../features/accounts/SuperMapAccounts'
-import { isNativeApp } from '../lib/nativePlatform'
+import { isAndroidNativeApp, isNativeApp } from '../lib/nativePlatform'
 import { setMobileTheme } from '../lib/mobileTheme'
 import { useThielBotClient } from '../lib/thielbotClient'
 import MobileHome from './MobileHome'
@@ -68,6 +68,21 @@ function plainWebSources(threat) {
     source: String(row?.source || ''),
     url: String(row?.url || ''),
     snippet: String(row?.snippet || ''),
+  })).filter((row) => row.title)
+}
+
+function plainHighlights(threat) {
+  const rows = threat?.highlights
+  if (!Array.isArray(rows)) return []
+  return rows.slice(0, 5).map((row, index) => ({
+    id: String(row?.id ?? `highlight-${index}`),
+    title: String(row?.title || ''),
+    summary: String(row?.summary || ''),
+    source: String(row?.source || ''),
+    url: String(row?.url || row?.link || ''),
+    risk_score: Number(row?.risk_score || 0),
+    place: String(row?.place || ''),
+    why: String(row?.why || ''),
   })).filter((row) => row.title)
 }
 
@@ -136,6 +151,8 @@ function plainHome(home, status, counts) {
       average: Number(threat.average_score || 0),
       highRisk: Number(threat.high_risk_count || 0),
       webSources: plainWebSources(threat),
+      highlights: plainHighlights(threat),
+      method: String(threat.method || (threat.fallback ? 'digest' : '')),
     } : {},
     doomsdayClock: plainDoomsdayClock(home, threat),
     economy: plainEconomy(home, threat),
@@ -188,6 +205,17 @@ export default function MobileHomeNative() {
       if (type === 'messages') {
         // Signed out, openMessages sends the visitor to the native Settings
         // sign-in; the pending Messenger opens when Settings closes.
+        if (isAndroidNativeApp()) {
+          // Android's Messenger and Settings are still the web phone pages for
+          // now, so put the native Home away before opening their overlays.
+          GoodPhone.dismissHome().catch(() => {})
+          if (!user) {
+            navigate('/settings')
+            return
+          }
+          openMessages()
+          return
+        }
         openMessages()
         return
       }
@@ -196,6 +224,12 @@ export default function MobileHomeNative() {
         return
       }
       if (type === 'thielbot') {
+        if (isAndroidNativeApp()) {
+          // ThielBot's Compose screen lands in a later phase; open its web
+          // route through the same navigation so the host unmounts cleanly.
+          navigate('/thielbot')
+          return
+        }
         GoodPhone.presentThielBot({ apiBase: getApiBase(), client: clientRef.current }).catch(() => {})
         return
       }

@@ -102,19 +102,50 @@ function plainWebcam(feature, index) {
   }
 }
 
+function quakeParts(p) {
+  const rawTitle = String(p.title || p.description || '').trim()
+  const match = rawTitle.match(/^M\s*([0-9.]+)\s*-\s*(.+)$/i)
+  const magValue = p.mag ?? p.magnitude ?? (match ? match[1] : null)
+  const mag = Number(magValue)
+  const cleanedTitle = rawTitle.replace(/^M\s*[0-9.]+\s*-\s*/i, '').trim()
+  const place = String(p.place || cleanedTitle || p.description || '').trim()
+  return { mag: Number.isFinite(mag) ? mag : 0, place: place || 'Earthquake', title: rawTitle }
+}
+
 function plainHazard(feature, index) {
   const p = feature?.properties || {}
   const coords = Array.isArray(feature?.geometry?.coordinates) ? feature.geometry.coordinates : []
   const lon = Number(coords[0])
   const lat = Number(coords[1])
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null
+  const parts = quakeParts(p)
+  const depth = coords.length >= 3 ? Number(coords[2]) : Number(p.depth)
+  const timeMs = Number(p.time ?? p.timestamp ?? 0)
+  const meta = []
+  if (Number.isFinite(depth)) meta.push({ label: 'Depth', value: `${Math.round(depth)} km` })
+  if (timeMs > 0) meta.push({ label: 'Time', value: new Date(timeMs).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' })
+  if (p.tsunami === true || String(p.tsunami) === '1') meta.push({ label: 'Tsunami', value: 'Flagged by USGS' })
+  if (Number.isFinite(Number(p.felt)) && Number(p.felt) > 0) meta.push({ label: 'Felt reports', value: String(p.felt) })
+  if (p.status) meta.push({ label: 'Review status', value: String(p.status) })
+  if (p.sig != null) meta.push({ label: 'Significance', value: String(p.sig) })
+  const detail = [
+    parts.place && parts.place !== 'Earthquake' ? `Earthquake centred ${parts.place}.` : '',
+    Number.isFinite(depth) ? `Depth ${Math.round(depth)} km.` : '',
+    timeMs > 0 ? `Recorded ${new Date(timeMs).toISOString().slice(0, 16).replace('T', ' ')} UTC.` : '',
+    Number.isFinite(Number(p.felt)) && Number(p.felt) > 0 ? `${p.felt} felt reports.` : '',
+    p.tsunami === true || String(p.tsunami) === '1' ? 'USGS has flagged a possible tsunami.' : '',
+  ].filter(Boolean).join(' ')
   return {
     id: String(feature?.id || p.id || `hazard-${index}`),
-    title: String(p.place || p.title || 'Earthquake'),
-    magnitude: Number(p.mag ?? p.magnitude ?? 0),
-    timeMs: Number(p.time ?? p.timestamp ?? 0),
+    title: parts.place,
+    magnitude: parts.mag,
+    timeMs,
     lat,
     lon,
+    detail: detail || parts.title,
+    source: 'USGS',
+    link: String(p.url || (feature?.id ? `https://earthquake.usgs.gov/earthquakes/eventpage/${feature.id}` : '')),
+    meta,
   }
 }
 
@@ -158,6 +189,32 @@ function decimate(points, max = 80) {
   return out
 }
 
+function featureMeta(p) {
+  const rows = []
+  const add = (label, value) => {
+    if (value == null || value === '') return
+    const text = String(value).replace(/\s+/g, ' ').trim()
+    if (!text) return
+    rows.push({ label, value: text.slice(0, 180) })
+  }
+  if (p.mag != null) add('Magnitude', Number(p.mag).toFixed(1))
+  if (p.depth != null) add('Depth', `${Math.round(Number(p.depth))} km`)
+  if (p.fatalities != null) add('Fatalities', p.fatalities)
+  if (p.actor) add('Actors', p.actor)
+  if (p.eventType) add('Event type', p.eventType)
+  if (p.subtype) add('Subtype', p.subtype)
+  if (p.articles != null && Number(p.articles) > 0) add('Coverage', `${p.articles} articles`)
+  if (p.account) add('Account', `@${String(p.account).replace(/^@/, '')}`)
+  if (p.risk_score != null) add('Risk score', `${p.risk_score}/5`)
+  if (p.tsunami === true || String(p.tsunami) === '1') add('Tsunami', 'Flagged by USGS')
+  if (p.felt != null && Number(p.felt) > 0) add('Felt reports', p.felt)
+  if (p.alertLevel) add('Alert level', p.alertLevel)
+  if (p.date) add('Date', p.date)
+  if (p.country) add('Country', p.country)
+  if (p.place && !rows.some((row) => row.label === 'Place')) add('Place', p.place)
+  return rows
+}
+
 function compactGeoJson(fc, key, fallbackTitle) {
   const out = []
   const features = Array.isArray(fc?.features) ? fc.features : []
@@ -165,25 +222,44 @@ function compactGeoJson(fc, key, fallbackTitle) {
     const g = feature?.geometry
     const p = feature?.properties || {}
     if (!g) continue
-    const title = String(p.label || p.title || p.name || p.place || p.event || fallbackTitle).slice(0, 160)
+    const title = String(p.label || p.title || p.name || p.place || p.event || fallbackTitle).slice(0, 180)
     const url = String(p.link || p.url || '')
+    const detail = String(p.detail || p.description || p.summary || p.notes || p.snippet || p.content || '')
+      .replace(/\s+/g, ' ').trim().slice(0, 600)
+    const source = String(p.source || '').slice(0, 60)
+    const place = String(p.place || p.location || '').slice(0, 140)
+    const dateMs = p.timeMs != null ? Number(p.timeMs)
+      : (p.time != null ? Number(p.time)
+        : (p.timestamp != null ? Number(p.timestamp) : (p.date ? Date.parse(p.date) : 0)))
+    const timeMs = Number.isFinite(dateMs) ? dateMs : 0
+    const meta = featureMeta(p)
+    const base = {
+      layer: key,
+      title,
+      url,
+      detail,
+      source,
+      place,
+      timeMs,
+      meta,
+    }
     if (g.type === 'Point' && Array.isArray(g.coordinates)) {
       const lon = Number(g.coordinates[0])
       const lat = Number(g.coordinates[1])
       if (Number.isFinite(lat) && Number.isFinite(lon)) {
-        out.push({ id: `${key}-${i}`, layer: key, title, url, lat, lon, kind: 'point', rings: [] })
+        out.push({ id: `${key}-${i}`, ...base, lat, lon, kind: 'point', rings: [] })
       }
     } else if (g.type === 'LineString' || g.type === 'MultiLineString') {
       const lines = g.type === 'LineString' ? [g.coordinates] : (g.coordinates || [])
       for (const [li, line] of lines.entries()) {
         const pts = (line || []).map((c) => [Number(c?.[0]), Number(c?.[1])]).filter((c) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
-        if (pts.length >= 2) out.push({ id: `${key}-${i}-${li}`, layer: key, title, url, lat: 0, lon: 0, kind: 'line', rings: [decimate(pts)] })
+        if (pts.length >= 2) out.push({ id: `${key}-${i}-${li}`, ...base, lat: 0, lon: 0, kind: 'line', rings: [decimate(pts)] })
       }
     } else if (g.type === 'Polygon' || g.type === 'MultiPolygon') {
       const polys = g.type === 'Polygon' ? [g.coordinates] : (g.coordinates || [])
       for (const [pi, poly] of polys.entries()) {
         const ring = (poly?.[0] || []).map((c) => [Number(c?.[0]), Number(c?.[1])]).filter((c) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
-        if (ring.length >= 3) out.push({ id: `${key}-${i}-${pi}`, layer: key, title, url, lat: 0, lon: 0, kind: 'area', rings: [decimate(ring)] })
+        if (ring.length >= 3) out.push({ id: `${key}-${i}-${pi}`, ...base, lat: 0, lon: 0, kind: 'area', rings: [decimate(ring)] })
       }
     }
     if (out.length >= 500) break
@@ -191,18 +267,33 @@ function compactGeoJson(fc, key, fallbackTitle) {
   return out
 }
 
-
 function usgsRows(payload) {
   const features = Array.isArray(payload?.features) ? payload.features : []
   return compactGeoJson({
     features: features.map((f) => {
       const p = f?.properties || {}
       if (!f?.geometry) return null
+      const parts = quakeParts(p)
       return {
         geometry: f.geometry,
         properties: {
-          title: `M${Number(p.mag ?? p.magnitude ?? 0).toFixed(1)} · ${String(p.place || p.title || 'Earthquake')}`,
-          link: p.url || p.link || '',
+          title: parts.mag ? `M${parts.mag.toFixed(1)} · ${parts.place}` : parts.place,
+          place: parts.place,
+          mag: parts.mag,
+          depth: Array.isArray(f.geometry?.coordinates) ? f.geometry.coordinates[2] : p.depth,
+          time: p.time ?? p.timestamp,
+          url: p.url || p.link || (f.id ? `https://earthquake.usgs.gov/earthquakes/eventpage/${f.id}` : ''),
+          source: 'USGS',
+          tsunami: p.tsunami,
+          felt: p.felt,
+          alertLevel: p.alert || p.alertLevel,
+          status: p.status,
+          sig: p.sig,
+          detail: [
+            parts.place && parts.place !== 'Earthquake' ? `Earthquake centred ${parts.place}.` : '',
+            Array.isArray(f.geometry?.coordinates) && f.geometry.coordinates[2] != null ? `Depth ${Math.round(Number(f.geometry.coordinates[2]))} km.` : '',
+            p.time ? `Recorded ${new Date(Number(p.time)).toISOString().slice(0, 16).replace('T', ' ')} UTC.` : '',
+          ].filter(Boolean).join(' '),
         },
       }
     }).filter(Boolean),
@@ -213,11 +304,18 @@ function newsRows(payload, key, fallbackTitle) {
   const features = (Array.isArray(payload?.features) ? payload.features : []).map((f) => {
     const p = f?.properties || {}
     if (!Array.isArray(f?.geometry?.coordinates)) return null
+    const title = String(p.title || '').trim() || fallbackTitle
     return {
       geometry: f.geometry,
       properties: {
-        title: `${String(p.source || fallbackTitle).slice(0, 24)}: ${String(p.title || '').slice(0, 60)}`,
+        title,
         link: p.link || p.url || '',
+        detail: p.detail || p.description || p.summary || p.contentSnippet || p.content || '',
+        source: p.source || fallbackTitle,
+        place: p.placeLabel || p.place || '',
+        date: p.publishedAt || p.date || '',
+        time: p.timeMs ?? p.timestamp ?? (p.date ? Date.parse(p.date) : null),
+        country: p.country || '',
       },
     }
   }).filter(Boolean)
@@ -232,11 +330,18 @@ function postRows(payload) {
         ? row.coordinates
         : (Number.isFinite(Number(row?.lat)) && Number.isFinite(Number(row?.lon)) ? [Number(row.lon), Number(row.lat)] : null)
       if (!coords) return null
+      const content = String(row?.content || row?.title || '').trim()
       return {
         geometry: { type: 'Point', coordinates: coords },
         properties: {
-          title: `${String(row?.displayName || 'X').slice(0, 24)}: ${String(row?.content || row?.title || '').slice(0, 60)}`,
+          title: content.slice(0, 180) || 'X post',
           link: row?.url || '',
+          detail: content,
+          source: row?.displayName || row?.account || 'X',
+          account: row?.account || '',
+          place: row?.placeLabel || '',
+          time: row?.timestamp ?? (row?.pubDate ? Date.parse(row.pubDate) : null),
+          risk_score: row?.risk_score,
         },
       }
     }).filter(Boolean),
@@ -276,6 +381,46 @@ async function snapshotFirst(names, mapPayload, liveUrl, liveMap, { retries = 2 
   return []
 }
 
+let webcamCatalogCache = null
+let webcamCatalogAt = 0
+
+/** The whole free webcam catalog, from bundle first, then the published snapshot. */
+async function loadWebcamCatalog() {
+  if (webcamCatalogCache && Date.now() - webcamCatalogAt < 10 * 60 * 1000) return webcamCatalogCache
+  try {
+    const res = await fetch(`${import.meta.env?.BASE_URL || '/'}webcams.json`, { headers: { Accept: 'application/json' } })
+    if (res.ok) {
+      const data = await res.json()
+      const rows = (Array.isArray(data?.features) ? data.features : []).map(plainWebcam).filter(Boolean)
+      if (rows.length) {
+        webcamCatalogCache = rows
+        webcamCatalogAt = Date.now()
+        return rows
+      }
+    }
+  } catch { /* bundle missing */ }
+  const snap = cachedSnapshot('webcams') || await loadSnapshot('webcams').catch(() => null)
+  if (snap?.features?.length) {
+    const rows = snap.features.map(plainWebcam).filter(Boolean)
+    if (rows.length) {
+      webcamCatalogCache = rows
+      webcamCatalogAt = Date.now()
+      return rows
+    }
+  }
+  return null
+}
+
+function quantizeBox(box, decimals = 3) {
+  const f = 10 ** decimals
+  return {
+    minLat: Math.floor(Number(box.minLat) * f) / f,
+    maxLat: Math.ceil(Number(box.maxLat) * f) / f,
+    minLon: Math.floor(Number(box.minLon) * f) / f,
+    maxLon: Math.ceil(Number(box.maxLon) * f) / f,
+  }
+}
+
 const EMPTY_FC = { type: 'FeatureCollection', features: [] }
 
 export default function MobileMapsNative() {
@@ -308,6 +453,9 @@ export default function MobileMapsNative() {
     aircraftPhoto: null,
     aircraftLines: [],
     aircraftBusy: false,
+    aircraftPhotoBusy: false,
+    aircraftTrackBusy: false,
+    aircraftMessage: '',
     layersOn: [],
     hazardsOn: false,
     mode: 'community',
@@ -321,6 +469,8 @@ export default function MobileMapsNative() {
   const ticket = useRef(0)
   const layerCache = useRef({})
   const aircraftTicket = useRef(0)
+  const webcamViewCache = useRef(new Map())
+  const lastWebcamKey = useRef('')
 
   const loadLayer = useCallback(async (key) => {
     if (layerCache.current[key]) return layerCache.current[key]
@@ -409,13 +559,31 @@ export default function MobileMapsNative() {
     }
   }, [])
 
+  // Small targeted pushes so panning the webcam layer or loading aircraft
+  // details never re-sends the whole map snapshot over the bridge.
+  const pushWebcams = useCallback((webcams, message = '') => {
+    if (!alive.current) return
+    state.current = { ...state.current, webcams, message, signedIn: Boolean(userRef.current) }
+    GoodPhone.updateMapsWebcams({ data: { webcams, message } }).catch(() => {
+      GoodPhone.updateMaps({ data: state.current }).catch(() => {})
+    })
+  }, [])
+
+  const pushAircraft = useCallback((patch) => {
+    if (!alive.current) return
+    state.current = { ...state.current, ...patch, signedIn: Boolean(userRef.current) }
+    GoodPhone.updateMapsAircraft({ data: patch }).catch(() => {
+      GoodPhone.updateMaps({ data: state.current }).catch(() => {})
+    })
+  }, [])
+
   const loadViewport = useCallback(async (box, mode, zoom) => {
     if (!box) return
     const myTicket = ++ticket.current
     const params = { minLat: box.minLat, maxLat: box.maxLat, minLon: box.minLon, maxLon: box.maxLon }
     // Render's free tier and the camera list both wake slowly; a cold start
     // must not leave the layer empty without another attempt.
-    const attempts = mode === 'flock' ? 3 : 1
+    const attempts = mode === 'flock' ? 3 : (mode === 'webcams' ? 2 : 1)
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       if (attempt > 0) {
         await new Promise((resolve) => setTimeout(resolve, attempt === 1 ? 4000 : 8000))
@@ -469,25 +637,43 @@ export default function MobileMapsNative() {
           }
         }
         if (mode === 'webcams') {
-          if (attempt === 0) push({ message: 'Loading live webcams…' })
-          const mapCameras = (payload) => (Array.isArray(payload?.features) ? payload.features : [])
-            .map(plainWebcam).filter(Boolean)
-            .filter((row) => row.lat >= params.minLat && row.lat <= params.maxLat && row.lon >= params.minLon && row.lon <= params.maxLon)
-            .slice(0, 60)
-          let rows = []
-          const cached = cachedSnapshot('webcams')
-          if (cached) rows = mapCameras(cached)
-          if (!rows.length) {
-            const snapshot = await loadSnapshot('webcams').catch(() => null)
-            if (snapshot) rows = mapCameras(snapshot)
+          const box = quantizeBox(box, 3)
+          const viewKey = `${box.minLat},${box.maxLat},${box.minLon},${box.maxLon}`
+          const existing = state.current.webcams || []
+          if (lastWebcamKey.current === viewKey && existing.length) return
+          if (attempt === 0 && !existing.length) pushWebcams([], 'Loading live webcams…')
+          const inBox = (rows) => rows
+            .filter((row) => row.lat >= box.minLat && row.lat <= box.maxLat && row.lon >= box.minLon && row.lon <= box.maxLon)
+            .slice(0, 120)
+          const cacheHit = webcamViewCache.current.get(viewKey)
+          if (cacheHit) {
+            lastWebcamKey.current = viewKey
+            pushWebcams(cacheHit, cacheHit.length ? '' : (existing.length ? '' : 'No live webcams in this view. Zoom in or pan.'))
+            return
           }
-          if (!rows.length) {
-            const res = await axios.get(`${API_BASE}/api/webcams`, { params: { ...params, limit: 60 }, timeout: 20000 })
+          const catalog = await loadWebcamCatalog()
+          if (!alive.current || myTicket !== ticket.current) return
+          let rows = catalog ? inBox(catalog) : []
+          if (!rows.length && !catalog) {
+            const res = await axios.get(`${API_BASE}/api/webcams`, {
+              params: { ...box, limit: 80 },
+              timeout: 12000,
+            })
             if (!alive.current || myTicket !== ticket.current) return
-            rows = mapCameras(res.data)
+            rows = (Array.isArray(res.data?.features) ? res.data.features : []).map(plainWebcam).filter(Boolean)
+              .filter((row) => row.lat >= box.minLat && row.lat <= box.maxLat && row.lon >= box.minLon && row.lon <= box.maxLon)
+              .slice(0, 120)
           }
           if (!alive.current || myTicket !== ticket.current) return
-          push({ webcams: rows, message: rows.length ? '' : 'No live webcams in this view. Zoom in or pan.' })
+          webcamViewCache.current.set(viewKey, rows)
+          if (webcamViewCache.current.size > 40) {
+            const oldest = webcamViewCache.current.keys().next().value
+            webcamViewCache.current.delete(oldest)
+          }
+          lastWebcamKey.current = viewKey
+          // Keep whatever was already on the map while a new view loads.
+          const show = rows.length ? rows : existing
+          pushWebcams(show, rows.length || existing.length ? '' : 'No live webcams in this view. Zoom in or pan.')
           return
         }
         return
@@ -776,38 +962,77 @@ export default function MobileMapsNative() {
         const lat = Number(event.lat)
         const lon = Number(event.lon)
         const myTicket = ++aircraftTicket.current
-        push({ aircraftBusy: true, aircraftPhoto: null, aircraftLines: [], message: '' })
-        const [photo, trace, route] = await Promise.all([
-          hex ? fetchAircraftPhoto(hex).catch(() => null) : Promise.resolve(null),
-          hex ? fetchAircraftTrace(hex).catch(() => null) : Promise.resolve(null),
-          flight && Number.isFinite(lon) && Number.isFinite(lat)
-            ? fetchAircraftRoute(flight, lon, lat).catch(() => null)
-            : Promise.resolve(null),
-        ])
-        if (!alive.current || myTicket !== aircraftTicket.current) return
-        const lines = []
+        pushAircraft({
+          aircraftBusy: true,
+          aircraftPhotoBusy: Boolean(hex),
+          aircraftTrackBusy: Boolean(hex),
+          aircraftPhoto: null,
+          aircraftLines: [],
+          aircraftMessage: '',
+        })
         const addLine = (feature, kind) => {
           const coords = Array.isArray(feature?.geometry?.coordinates) ? feature.geometry.coordinates : []
           const points = coords
             .map((c) => [Number(c[1]), Number(c[0])])
             .filter((c) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
-          if (points.length >= 2) lines.push({ id: `${kind}-${lines.length}`, kind, points })
+          return points.length >= 2 ? { id: `${kind}-${Date.now()}`, kind, points } : null
         }
-        addLine(trace, 'traveled')
-        addLine(route, 'current')
-        push({
+        // Each request reports on its own, so the photo or track shows up the
+        // moment it arrives and the sheet can be read and scrolled meanwhile.
+        const photoJob = hex
+          ? fetchAircraftPhoto(hex).catch(() => null).then((photo) => {
+            if (!alive.current || myTicket !== aircraftTicket.current) return
+            pushAircraft({
+              aircraftPhotoBusy: false,
+              aircraftPhoto: photo && photo.src
+                ? { src: String(photo.src), link: String(photo.link || photo.src), credit: String(photo.credit || '') }
+                : null,
+            })
+          })
+          : Promise.resolve(pushAircraft({ aircraftPhotoBusy: false }))
+        const trackJob = hex
+          ? fetchAircraftTrace(hex).catch(() => null).then((trace) => {
+            if (!alive.current || myTicket !== aircraftTicket.current) return
+            const line = addLine(trace, 'traveled')
+            if (line) {
+              const next = [...(state.current.aircraftLines || []).filter((row) => row.kind !== 'traveled'), line]
+              pushAircraft({ aircraftLines: next, aircraftTrackBusy: false })
+            } else {
+              pushAircraft({ aircraftTrackBusy: false })
+            }
+          })
+          : Promise.resolve(pushAircraft({ aircraftTrackBusy: false }))
+        const routeJob = flight && Number.isFinite(lon) && Number.isFinite(lat)
+          ? fetchAircraftRoute(flight, lon, lat).catch(() => null).then((route) => {
+            if (!alive.current || myTicket !== aircraftTicket.current) return
+            const line = addLine(route, 'current')
+            if (line) {
+              const next = [...(state.current.aircraftLines || []).filter((row) => row.kind !== 'current'), line]
+              pushAircraft({ aircraftLines: next })
+            }
+          })
+          : Promise.resolve()
+        await Promise.all([photoJob, trackJob, routeJob])
+        if (!alive.current || myTicket !== aircraftTicket.current) return
+        const lines = state.current.aircraftLines || []
+        pushAircraft({
           aircraftBusy: false,
-          aircraftPhoto: photo && photo.src
-            ? { src: String(photo.src), link: String(photo.link || photo.src), credit: String(photo.credit || '') }
-            : null,
-          aircraftLines: lines,
-          message: lines.length ? '' : 'No track or filed route came back for that aircraft.',
+          aircraftPhotoBusy: false,
+          aircraftTrackBusy: false,
+          aircraftMessage: lines.length ? '' : 'No track or filed route came back for that aircraft.',
         })
         return
       }
       if (type === 'aircraftClear') {
         aircraftTicket.current += 1
-        push({ aircraftBusy: false, aircraftPhoto: null, aircraftLines: [] })
+        pushAircraft({
+          aircraftBusy: false,
+          aircraftPhotoBusy: false,
+          aircraftTrackBusy: false,
+          aircraftPhoto: null,
+          aircraftLines: [],
+          aircraftMessage: '',
+        })
         return
       }
       if (type === 'refresh') {
@@ -838,7 +1063,7 @@ export default function MobileMapsNative() {
       stopPins?.()
       GoodPhone.dismissMaps().catch(() => {})
     }
-  }, [loadAircraftLayer, loadLayer, loadViewport, push, scheduleViewport])
+  }, [loadAircraftLayer, loadLayer, loadViewport, push, pushAircraft, pushWebcams, scheduleViewport])
 
   useEffect(() => {
     push({})

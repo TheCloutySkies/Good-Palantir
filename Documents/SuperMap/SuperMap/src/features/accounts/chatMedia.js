@@ -16,7 +16,7 @@ export function chatMediaPath(conversationId, messageId) {
   return `chat_media/${conversationId}/${messageId}`
 }
 
-export async function uploadChatMedia({ conversationId, messageId, file, memberUids, kind = 'image', name = '', durationMs = 0 }) {
+export async function uploadChatMedia({ conversationId, messageId, file, memberUids, kind = 'image', name = '', durationMs = 0, uploaderUid = '' }) {
   if (!conversationId || !messageId || !file) return { ok: false, error: 'Pick something to send first.' }
   const type = String(file.type || '')
   if (kind === 'image' && !/^image\//i.test(type)) return { ok: false, error: 'Photos only.' }
@@ -32,6 +32,7 @@ export async function uploadChatMedia({ conversationId, messageId, file, memberU
   const uniqueMembers = [...new Set((memberUids || []).filter(Boolean))].sort()
   const memberA = uniqueMembers[0] || ''
   const memberB = uniqueMembers[1] || memberA
+  const uploader = String(uploaderUid || memberA || '')
   const path = chatMediaPath(conversationId, messageId)
   const objectRef = ref(firebase.storage, path)
   try {
@@ -43,7 +44,7 @@ export async function uploadChatMedia({ conversationId, messageId, file, memberU
         conversationId,
         messageId,
         kind,
-        uploaderUid: String(memberUids?.[0] || ''),
+        uploaderUid: uploader,
       },
     })
   } catch (error) {

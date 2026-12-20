@@ -37,6 +37,9 @@ struct GoodCustomizeFlowView: View {
         .opacity(appeared ? 1 : 0)
         .onAppear {
             withAnimation(.easeOut(duration: 0.25)) { appeared = true }
+            // Setup is the quiet moment to fetch the Crime bootstrap and wake
+            // the feeds, so the first Crime open paints from cache.
+            GoodSetupPrewarm.start()
         }
     }
 
@@ -70,7 +73,7 @@ struct GoodCustomizeFlowView: View {
     private var progress: some View {
         HStack(spacing: 5) {
             ForEach(0..<6, id: \.self) { index in
-                Capsule()
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(index <= step ? GoodStyle.blue : GoodStyle.line)
                     .frame(height: 4)
                     .frame(maxWidth: .infinity)
@@ -611,5 +614,74 @@ struct GoodCardPickerView: View {
         .background(GoodStyle.bg)
         .environment(\.editMode, .constant(.active))
         .tint(GoodStyle.blue)
+    }
+}
+
+
+/// Fetches the compact Crime bootstrap and the home feed while the setup flow
+/// (or the launch screen) is on screen, so the web cache opens instantly.
+enum GoodSetupPrewarm {
+    private static let fallbackBase = "https://supermap-api.onrender.com"
+    private static let lock = NSLock()
+    private static var started = false
+
+    static var cacheFile: URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return dir.appendingPathComponent("crime-bootstrap.json")
+    }
+
+    static var apiBase: String {
+        let stored = (UserDefaults.standard.string(forKey: "goodpalantir.apiBase") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = stored.isEmpty ? fallbackBase : stored
+        return base.hasSuffix("/") ? String(base.dropLast()) : base
+    }
+
+    static func start() {
+        lock.lock()
+        if started {
+            lock.unlock()
+            return
+        }
+        started = true
+        lock.unlock()
+        prewarm()
+    }
+
+    private static func prewarm() {
+        let finish: () -> Void = {
+            lock.lock()
+            started = false
+            lock.unlock()
+        }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: cacheFile.path),
+           let modified = attrs[.modificationDate] as? Date,
+           Date().timeIntervalSince(modified) < 6 * 3600 {
+            finish()
+            return
+        }
+        guard let url = URL(string: "\(apiBase)/api/crime/bootstrap") else {
+            finish()
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 45
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            defer { finish() }
+            guard let data,
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  object["stats"] != nil || object["states"] != nil else { return }
+            try? data.write(to: cacheFile, options: .atomic)
+        }.resume()
+        if let homeURL = URL(string: "\(apiBase)/api/home") {
+            var homeRequest = URLRequest(url: homeURL)
+            homeRequest.timeoutInterval = 30
+            homeRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+            URLSession.shared.dataTask(with: homeRequest) { _, _, _ in }.resume()
+        }
     }
 }

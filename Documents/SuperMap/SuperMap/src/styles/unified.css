@@ -76,7 +76,7 @@ html:not([data-mob-theme="light"]) .reports-surface .sm-ghost-btn:hover {
 }
 html:not([data-mob-theme="light"]) .reports-surface .xp-tabs button,
 html:not([data-mob-theme="light"]) .reports-surface .xp-tabs button.active {
-  border-radius: 3px 3px 0 0;
+  border-radius: 4px 4px 0 0;
   background: transparent;
   box-shadow: none;
   color: #cfd6dd;
@@ -273,7 +273,7 @@ html:not([data-mob-theme="light"]) .msn-layer {
 html:not([data-mob-theme="light"]) .msn-window {
   background: #1c2126;
   border: 1px solid #0831d9;
-  border-radius: 7px 7px 4px 4px;
+  border-radius: 4px;
   box-shadow: 3px 3px 16px rgba(0, 0, 0, 0.62);
 }
 html:not([data-mob-theme="light"]) .msn-window .window-body {
@@ -454,7 +454,7 @@ html:not([data-mob-theme="light"]) .msn-chip {
   color: #e9edf1;
 }
 html:not([data-mob-theme="light"]) .msn-error { color: #ff9a9a; }
-html:not([data-mob-theme="light"]) .msn-dialog { background: #1e2429; border: 1px solid #0831d9; border-radius: 7px 7px 4px 4px; }
+html:not([data-mob-theme="light"]) .msn-dialog { background: #1e2429; border: 1px solid #0831d9; border-radius: 4px; }
 html:not([data-mob-theme="light"]) .msn-dialog .window-body { background: #1a1f24; color: #e9edf1; }
 html:not([data-mob-theme="light"]) .msn-dialog-actions button {
   border: 1px solid #4a525a;
@@ -482,7 +482,7 @@ html:not([data-mob-theme="light"]) .msn-layer .sm-emoji-capture { border-color: 
   }
   html:not([data-mob-theme="light"]) .msn-log { padding: 10px 8px; }
   html:not([data-mob-theme="light"]) .msn-bubble { max-width: 84%; }
-  html:not([data-mob-theme="light"]) .msn-compose-row textarea { border-radius: 18px; }
+  html:not([data-mob-theme="light"]) .msn-compose-row textarea { border-radius: 4px; }
 }
 
 /* ── phone pieces: news, tools/resources, messages button, forensics ─ */
@@ -616,7 +616,7 @@ html:not([data-mob-theme="light"]) .msn-layer .sm-emoji-capture { border-color: 
   overflow: visible;
 }
 .mob-bench--dark .bench-rail p { flex-basis: 100%; margin: 0 0 2px; font-size: 12px; }
-.mob-bench--dark .bench-rail button { width: auto; padding: 0 10px; border-radius: 8px; }
+.mob-bench--dark .bench-rail button { width: auto; padding: 0 10px; border-radius: 4px; }
 .mob-bench--dark .bench-stage { padding: 10px; min-height: 0; }
 .mob-bench--dark .bench-plates { grid-template-columns: 1fr; }
 .mob-bench--dark .bench-ledger {
@@ -722,4 +722,338 @@ html[data-mob-theme="dark"] .mob-app .sm-account-page .sm-messenger-card {
   border-color: #34393e;
   background: #23272b;
   color: #e9ecef;
+}
+
+/* ── Flat UI pass ────────────────────────────────────────────────
+   Underline tabs and neutral 1px bordered rectangles with 4px corners.
+   Avatars, status dots, map markers and the FAB stay the only circles. */
+
+html body :is(.xp-tabs, .msn-tabs, .sm-auth-tabs, .mobile-layout-prompt-tabs, .look-seg, .offline-seg, .sp-tabs) {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  gap: 18px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--y2k-border, var(--mob-line, #c9c9c9)) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+html body :is(.xp-tabs, .msn-tabs, .sm-auth-tabs, .mobile-layout-prompt-tabs, .look-seg, .offline-seg, .sp-tabs)::-webkit-scrollbar {
+  display: none;
+}
+
+html body :is(.xp-tabs, .msn-tabs, .sm-auth-tabs, .mobile-layout-prompt-tabs, .look-seg, .offline-seg, .sp-tabs) button {
+  flex: 0 0 auto !important;
+  appearance: none !important;
+  min-height: 36px !important;
+  padding: 8px 2px !important;
+  margin: 0 0 -1px !important;
+  border: 0 !important;
+  border-bottom: 2px solid transparent !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  color: var(--y2k-text, var(--mob-dim, inherit)) !important;
+  opacity: 0.72;
+  font-weight: 500 !important;
+  font-size: 14px !important;
+}
+
+html body :is(.xp-tabs, .msn-tabs, .sm-auth-tabs, .mobile-layout-prompt-tabs, .look-seg, .offline-seg, .sp-tabs) button:is(.active, .is-on, [aria-selected="true"]) {
+  border-bottom-color: var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+  background: transparent !important;
+  color: var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+  opacity: 1;
+  font-weight: 600 !important;
+}
+
+html body .mob-app .xp-tabs button {
+  min-height: 44px !important;
+  padding: 8px 2px !important;
+  font-size: 14px !important;
+}
+
+html body .mob-app .mob-chips {
+  border-radius: 0;
+}
+
+html body .mob-app .mob-chip {
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: 4px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+html body .mob-app .mob-tab {
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+html body .mob-app .mob-action {
+  background: transparent !important;
+  border: 1px solid var(--mob-accent) !important;
+  color: var(--mob-accent) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+
+html body :is(.console-fab, .map-tools-fab, .mob-fab, .good-fab, .home-fab) {
+  border-radius: 50% !important;
+}
+
+html body :is(
+  .xp-page button,
+  .settings-surface button,
+  .settings-modal button,
+  .reports-surface button,
+  .sm-account-page button,
+  .sm-auth-card button,
+  .sp-page button,
+  .sp-public button,
+  .msn-layer button,
+  .msn-window button,
+  .mob-app button,
+  .home-screen button,
+  .offline-panel button,
+  .offline-alerts button,
+  .look-block button,
+  .xp-window-body button,
+  .xp-applet-body button,
+  .xp-dialog .window-body button,
+  .xp-dialog .xp-dialog-actions button,
+  .sm-primary-btn,
+  .sm-ghost-btn,
+  .sm-google-btn,
+  .sm-danger-btn,
+  .sm-save-btn
+) {
+  border-radius: 4px !important;
+  box-shadow: none !important;
+  background-image: none !important;
+}
+
+/* Neutral bordered rectangles in the XP faces. Text links stay borderless. */
+html body :is(
+  .xp-page button,
+  .settings-surface button,
+  .settings-modal button,
+  .reports-surface button,
+  .sm-account-page button,
+  .sm-auth-card button,
+  .msn-layer button,
+  .msn-window button,
+  .mob-app button,
+  .xp-window-body button,
+  .xp-applet-body button,
+  .xp-dialog .window-body button,
+  .xp-dialog .xp-dialog-actions button
+):not(:is(
+  .xp-tabs button,
+  .msn-tabs button,
+  .sm-auth-tabs button,
+  .sm-auth-switch,
+  .sm-to-link,
+  .msn-bubble-sender,
+  .msn-to-link,
+  .msn-member-row,
+  .msn-group-foot-profile,
+  .mob-tab,
+  .sp-tab,
+  .sp-btn,
+  .sp-icon-btn,
+  .sp-link-btn,
+  .sp-person-btn,
+  .sp-person-link,
+  .sp-row-main,
+  .sp-album-row,
+  .sp-top8-tile,
+  .sp-photo-open,
+  .look-swatch,
+  .look-custom,
+  .console-fab,
+  .map-tools-fab
+)) {
+  border: 1px solid var(--y2k-border, var(--mob-line, #aca899)) !important;
+  background: transparent !important;
+  color: inherit;
+  box-shadow: none !important;
+}
+
+html body :is(
+  .sm-primary-btn,
+  .sm-google-btn,
+  .sm-save-btn,
+  .offline-btn--primary,
+  .xp-primary
+) {
+  border: 1px solid var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+  background: transparent !important;
+  color: var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+  box-shadow: none !important;
+}
+
+html body :is(.sm-danger-btn, .msn-danger-btn) {
+  border: 1px solid #b3261e !important;
+  background: transparent !important;
+  color: #b3261e !important;
+  box-shadow: none !important;
+}
+
+html body :is(.sm-tag-row button, .sm-type-badge, .msn-chip, .msn-reaction, .msn-reaction-add, .sp-chip) {
+  border: 1px solid var(--y2k-border, var(--mob-line, rgba(127, 127, 127, 0.45))) !important;
+  border-radius: 4px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+html body .sm-tag-row button.active,
+html body .msn-reaction.is-mine {
+  border-color: var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+  color: var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+  background: transparent !important;
+}
+
+html body :is(
+  .sm-account-page,
+  .sm-auth-card,
+  .settings-surface,
+  .settings-modal,
+  .reports-surface,
+  .msn-layer,
+  .msn-window,
+  .mob-app,
+  .offline-panel,
+  .look-block,
+  .sp-page
+) :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  select,
+  textarea
+) {
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+
+html body .sm-workspace-nav button {
+  border: 1px solid transparent !important;
+  border-radius: 4px !important;
+  background: transparent !important;
+}
+
+html body .sm-workspace-nav button.active,
+html body .sm-workspace-nav button[aria-selected="true"] {
+  border-color: var(--y2k-accent, #0a84ff) !important;
+  color: var(--y2k-accent, #0a84ff) !important;
+}
+
+html body .mobile-layout-prompt-tabs {
+  display: flex !important;
+}
+
+html body .offline-panel,
+html body .offline-alerts {
+  padding: 4px 2px;
+  gap: 14px;
+}
+
+html body .sp-section,
+html body .sp-card {
+  padding: 14px;
+}
+
+@media (max-width: 760px) {
+  html body .sp-section,
+  html body .sp-card {
+    padding: 12px;
+  }
+  html body .mob-stack.mob-social {
+    padding: 0 12px 24px;
+  }
+}
+
+/* Social platform: keep the page's own flat styles above the XP window face. */
+html body .sp-tabs {
+  flex-wrap: wrap !important;
+  overflow-x: visible !important;
+  row-gap: 0 !important;
+}
+
+html body .sp-page .sp-btn {
+  background: transparent !important;
+  border: 1px solid var(--y2k-border, rgba(127, 127, 127, 0.45)) !important;
+  border-radius: 4px !important;
+  color: inherit !important;
+  box-shadow: none !important;
+  background-image: none !important;
+}
+
+html body .sp-page .sp-btn--primary {
+  border-color: var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+  color: var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+}
+
+html body .sp-page .sp-btn.is-on {
+  border-color: var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+}
+
+html body .sp-page .sp-link-btn {
+  background: transparent !important;
+  border: 0 !important;
+  color: var(--y2k-accent, var(--mob-accent, #0a84ff)) !important;
+  box-shadow: none !important;
+}
+
+html body .sp-page :is(.sp-person-btn, .sp-person-link, .sp-row-main, .sp-icon-btn) {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  color: inherit !important;
+}
+
+html body .sp-page :is(.sp-album-row, .sp-top8-tile, .sp-photo-open) {
+  background: transparent !important;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent) !important;
+  box-shadow: none !important;
+  color: inherit !important;
+}
+
+html body .sp-page :is(.sp-top8-tile, .sp-photo-open):hover {
+  background: rgba(127, 127, 127, 0.12) !important;
+}
+
+html body .sp-page :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) {
+  background: rgba(127, 127, 127, 0.08) !important;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent) !important;
+  border-radius: 4px !important;
+  color: inherit !important;
+  box-shadow: none !important;
+}
+
+html body .sp-profile .sp-btn {
+  background: transparent !important;
+  border-color: color-mix(in srgb, var(--sp-ink) 24%, transparent) !important;
+  color: var(--sp-ink) !important;
+}
+
+html body .sp-profile .sp-btn--primary {
+  border-color: var(--sp-accent) !important;
+  color: var(--sp-accent) !important;
+}
+
+html body .sp-profile .sp-link-btn {
+  color: var(--sp-accent) !important;
+}
+
+html body .sp-profile .sp-icon-btn {
+  background: rgba(0, 0, 0, 0.18) !important;
+  border: 1px solid rgba(255, 255, 255, 0.55) !important;
+  color: #fff !important;
 }

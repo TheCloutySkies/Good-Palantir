@@ -14,10 +14,13 @@ import {
   conversationId,
   declineConversationRequest,
   joinPublicRoom,
+  loadUserProfile,
   markConversationRead,
   openDirectConversation,
   searchDiscoverableUsers,
   sendConversationMessage,
+  setConversationBox,
+  setConversationTimer,
   setTyping,
   createGroupConversation,
   createPublicRoom,
@@ -36,27 +39,41 @@ const GoodPhone = registerPlugin('GoodPhone')
 
 function plainPerson(person) {
   if (!person?.uid) return null
+  const handle = person.handle || personHandle({ uid: person.uid, handle: person.handle })
+  const name = String(person.displayName || '').trim()
   return {
     uid: person.uid,
-    displayName: person.displayName || 'Anonymous',
+    displayName: name && name.toLowerCase() !== 'anonymous' ? name : (handle || 'Member'),
     emoji: person.emoji || '◈',
-    handle: person.handle || personHandle({ uid: person.uid, handle: person.handle }),
+    handle,
     presence: person.presence || 'offline',
     bulletinTagline: person.bulletinTagline || person.tagline || '',
     bio: person.bio || '',
+    photoURL: person.photoURL || '',
   }
 }
 
-function plainMembers(row) {
+function plainMembers(row, profiles = null) {
   const out = {}
   const members = row.members && typeof row.members === 'object' ? row.members : {}
-  for (const [uid, value] of Object.entries(members)) {
-    out[uid] = {
-      displayName: value?.displayName || 'Anonymous',
-      emoji: value?.emoji || '◈',
-      handle: value?.handle || personHandle({ uid }),
-      presence: value?.presence || 'offline',
-      bulletinTagline: value?.bulletinTagline || '',
+  const ids = new Set([...Object.keys(members), ...(Array.isArray(row.memberUids) ? row.memberUids : [])])
+  for (const id of ids) {
+    const value = members[id] || {}
+    const profile = profiles?.get?.(id) || null
+    const handle = value.handle || profile?.handle || personHandle({ uid: id })
+    const rawName = String(value.displayName || '').trim()
+    const fallbackName = String(profile?.displayName || '').trim()
+    const name = rawName && rawName.toLowerCase() !== 'anonymous'
+      ? rawName
+      : (fallbackName && fallbackName.toLowerCase() !== 'anonymous' ? fallbackName : handle)
+    out[id] = {
+      displayName: name,
+      emoji: (value.emoji && value.emoji !== '◈' ? value.emoji : '') || profile?.emoji || value.emoji || '◈',
+      handle,
+      presence: profile?.presence || value.presence || 'offline',
+      bulletinTagline: profile?.bulletinTagline || value.bulletinTagline || '',
+      bio: profile?.bio || '',
+      photoURL: profile?.photoURL || value.photoURL || '',
     }
   }
   return out
@@ -65,12 +82,12 @@ function plainMembers(row) {
 function plainConversation(row, uid, options = {}) {
   const kind = ['group', 'room'].includes(row.kind) ? row.kind : 'dm'
   const memberUids = Array.isArray(row.memberUids) ? row.memberUids.map(String) : []
-  const members = plainMembers(row)
+  const members = plainMembers(row, options.profiles || null)
   const otherUid = memberUids.find((id) => id !== uid) || null
   const other = otherUid ? (members[otherUid] || {}) : {}
   const publicRoom = kind === 'room' && (row.visibility === 'public' || row.public === true)
   const joined = kind === 'room' ? memberUids.includes(uid) : true
-  const name = kind === 'dm' ? (other.displayName || 'Anonymous') : (row.name || (kind === 'room' ? 'Public room' : 'Group chat'))
+  const name = kind === 'dm' ? (other.displayName || other.handle || 'Member') : (row.name || (kind === 'room' ? 'Public room' : 'Group chat'))
   const requests = row.requests && typeof row.requests === 'object' ? row.requests : {}
   const readAtMs = row.readAtMs && typeof row.readAtMs === 'object' ? row.readAtMs : {}
   const unread = row.unread && typeof row.unread === 'object' ? Number(row.unread[uid] || 0) : Number(row.unread || 0)
@@ -97,6 +114,8 @@ function plainConversation(row, uid, options = {}) {
       .filter(Boolean),
     readAtMs,
     createdBy: String(row.createdBy || ''),
+    archived: row.archived === true || row.box?.[uid] === 'archived',
+    disappearMs: Number(row.disappearMs || 0),
   }
 }
 
@@ -113,7 +132,7 @@ function plainMessage(row, uid, conversation) {
     id: row.id,
     conversationId: row.conversationId || conversation?.id || '',
     fromUid: row.fromUid || '',
-    senderName: row.senderName || sender?.displayName || 'Anonymous',
+    senderName: row.senderName || sender?.displayName || sender?.handle || 'Member',
     senderEmoji: row.senderEmoji || sender?.emoji || '◈',
     body: row.body || '',
     mine: row.fromUid === uid,
@@ -192,6 +211,47 @@ export default function MobileMessengerNative() {
     const rawConversations = new Map()
     const rawRooms = new Map()
     const typingRows = { list: [] }
+    const profileCache = new Map()
+    const profileAsked = new Set()
+    let lastMessageRows = []
+    let refreshing = false
+
+    function enrichedRow(row) {
+      return { ...row, members: plainMembers(row, profileCache) }
+    }
+
+    function ensureProfiles(row) {
+      for (const id of row?.memberUids || []) {
+        if (!id || id === uid) continue
+        const existing = row.members?.[id] || {}
+        const hasName = existing.displayName && String(existing.displayName).toLowerCase() !== 'anonymous'
+        if (hasName && existing.emoji && existing.emoji !== '◈') continue
+        if (profileAsked.has(id)) continue
+        profileAsked.add(id)
+        loadUserProfile(id).then((profile) => {
+          if (!alive || !profile) return
+          profileCache.set(id, profile)
+          refreshLists()
+        }).catch(() => {})
+      }
+    }
+
+    function refreshLists() {
+      if (!alive || refreshing) return
+      refreshing = true
+      state.conversations = [...rawConversations.values()].map((row) => plainConversation(enrichedRow(row), uid, { profiles: profileCache }))
+      state.rooms = [...rawRooms.values()].map((row) => plainConversation(enrichedRow(row), uid, { profiles: profileCache }))
+      if (activeId) {
+        const row = rawConversations.get(activeId) || rawRooms.get(activeId) || null
+        if (row) {
+          activeRow = enrichedRow(row)
+          activeConversation = plainConversation(activeRow, uid, { profiles: profileCache })
+          state.messages = (lastMessageRows || []).map((item) => plainMessage(item, uid, activeConversation))
+        }
+      }
+      refreshing = false
+      push()
+    }
 
     function isPal(targetUid) {
       try {
@@ -232,9 +292,10 @@ export default function MobileMessengerNative() {
       const member = row.members?.[otherUid] || {}
       partners.set(row.id, {
         uid: otherUid,
-        displayName: member.displayName || 'Anonymous',
+        displayName: member.displayName && member.displayName !== 'Anonymous' ? member.displayName : (member.handle || otherUid),
         emoji: member.emoji || '◈',
         handle: member.handle || personHandle({ uid: otherUid }),
+        photoURL: member.photoURL || '',
       })
     }
 
@@ -268,14 +329,16 @@ export default function MobileMessengerNative() {
         return
       }
       const row = rawConversations.get(next) || rawRooms.get(next) || null
-      activeRow = row
-      activeConversation = row
-        ? plainConversation(row, uid)
+      if (row) ensureProfiles(row)
+      activeRow = row ? enrichedRow(row) : null
+      activeConversation = activeRow
+        ? plainConversation(activeRow, uid, { profiles: profileCache })
         : state.conversations.find((item) => item.id === next) || state.rooms.find((item) => item.id === next) || null
       markConversationRead(next, uid).catch(() => {})
       stopMessages = subscribeMessages(next, (rows) => {
         if (!alive || activeId !== next) return
-        state.messages = (Array.isArray(rows) ? rows : []).map((row) => plainMessage(row, uid, activeConversation))
+        lastMessageRows = Array.isArray(rows) ? rows : []
+        state.messages = lastMessageRows.map((row) => plainMessage(row, uid, activeConversation))
         push()
       })
       stopTyping = subscribeTyping(next, (rows) => {
@@ -305,7 +368,7 @@ export default function MobileMessengerNative() {
 
     async function sendMessage(action) {
       const row = activeRow
-      const conversation = activeConversation || (row ? plainConversation(row, uid) : null)
+      const conversation = activeConversation || (row ? plainConversation(enrichedRow(row), uid, { profiles: profileCache }) : null)
       if (!conversation) {
         state.error = 'That chat has no one to send to.'
         push()
@@ -421,6 +484,33 @@ export default function MobileMessengerNative() {
         setTimeout(() => { if (alive) setActive(result.id) }, 350)
         return
       }
+      if (type === 'setTimer' && action.conversationId) {
+        const result = await setConversationTimer(String(action.conversationId), Number(action.ms) || 0)
+        if (!result?.ok) {
+          state.error = result?.error || 'Could not save that timer.'
+          push()
+        }
+        return
+      }
+      if (type === 'archiveChat' && action.conversationId) {
+        const result = await setConversationBox(String(action.conversationId), uid, action.archive ? 'archived' : 'inbox')
+        if (!result?.ok) {
+          state.error = result?.error || 'Could not archive that chat.'
+          push()
+        }
+        return
+      }
+      if (type === 'deleteChat' && action.conversationId) {
+        const id = String(action.conversationId)
+        const result = await setConversationBox(id, uid, 'deleted')
+        if (!result?.ok) {
+          state.error = result?.error || 'Could not delete that chat.'
+          push()
+          return
+        }
+        if (activeId === id) setActive(null)
+        return
+      }
       if (type === 'joinRoom' && action.conversationId) {
         const id = String(action.conversationId)
         const result = await joinPublicRoom(id, meUser)
@@ -436,7 +526,12 @@ export default function MobileMessengerNative() {
       }
       if (type === 'openProfile') {
         const person = plainPerson(action.person)
-        if (person && openPublicProfile) openPublicProfile(person)
+        if (person && openPublicProfile) {
+          openPublicProfile(person)
+          // The native Messenger covers the web view; close it so the full
+          // profile page underneath is visible and interactive.
+          closeMessages()
+        }
         return
       }
       if (type === 'clearPeople') {
@@ -480,21 +575,22 @@ export default function MobileMessengerNative() {
       if (!alive) return
       const list = (Array.isArray(rows) ? rows : []).filter((row) => {
         const box = row.box?.[uid] || 'inbox'
-        return box !== 'archived' && box !== 'deleted'
+        return box !== 'deleted'
       })
       rawConversations.clear()
       for (const row of list) {
         rawConversations.set(row.id, row)
         if (!['group', 'room'].includes(row.kind)) remember(row)
       }
-      state.conversations = list.map((row) => plainConversation(row, uid))
+      list.forEach(ensureProfiles)
+      state.conversations = list.map((row) => plainConversation(enrichedRow(row), uid, { profiles: profileCache }))
       if (activeId && !state.conversations.some((row) => row.id === activeId) && !state.rooms.some((row) => row.id === activeId)) {
         setActive(null)
         return
       }
       if (activeId && rawConversations.has(activeId)) {
-        activeRow = rawConversations.get(activeId)
-        activeConversation = plainConversation(activeRow, uid)
+        activeRow = enrichedRow(rawConversations.get(activeId))
+        activeConversation = plainConversation(activeRow, uid, { profiles: profileCache })
         refreshTypingNames()
       }
       push()
@@ -503,11 +599,13 @@ export default function MobileMessengerNative() {
     stopRooms = subscribePublicRooms((rows) => {
       if (!alive) return
       rawRooms.clear()
-      for (const row of Array.isArray(rows) ? rows : []) rawRooms.set(row.id, row)
-      state.rooms = (Array.isArray(rows) ? rows : []).map((row) => plainConversation(row, uid))
+      const roomRows = Array.isArray(rows) ? rows : []
+      for (const row of roomRows) rawRooms.set(row.id, row)
+      roomRows.forEach(ensureProfiles)
+      state.rooms = roomRows.map((row) => plainConversation(enrichedRow(row), uid, { profiles: profileCache }))
       if (activeId && rawRooms.has(activeId)) {
-        activeRow = rawRooms.get(activeId)
-        activeConversation = plainConversation(activeRow, uid)
+        activeRow = enrichedRow(rawRooms.get(activeId))
+        activeConversation = plainConversation(activeRow, uid, { profiles: profileCache })
         refreshTypingNames()
       }
       push()

@@ -11,7 +11,7 @@ import { HOME_STATE, subscribeHome, startHomePolling } from '../../../lib/homeSt
 import { subscribeConsole, startConsole } from '../../../lib/consoleStore'
 import { computeConvergence, computePosture } from '../../../lib/consoleSignals'
 import { subscribeCases } from '../../../features/batman/caseStore'
-import { LatestBulletin } from '../../../features/bulletin/BulletinBoardView'
+import { LatestBulletin } from '../../../features/social/SocialView'
 import { xImageProps } from '../../../lib/snapshotClient'
 
 const CommunityMapView = lazy(() => import('../../CommunityMapView'))
@@ -122,7 +122,17 @@ export function SituationPreview() {
       {threat?.narrative || threat?.summary ? (
         <p className="xp-preview-text">{threat.narrative || threat.summary}</p>
       ) : <p className="xp-preview-muted">No summary yet.</p>}
-      <p className="xp-preview-muted">Updated {ago(threat?.timestamp, now)}</p>
+      {Array.isArray(threat?.highlights) && threat.highlights.length ? (
+        <ul className="xp-preview-list">
+          {threat.highlights.slice(0, 3).map((item, i) => (
+            <li key={item.id || i}>
+              {item.url ? <a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a> : <span>{item.title}</span>}
+              <span>{item.source || ''}{item.place ? ` · ${item.place}` : ''}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <p className="xp-preview-muted">Updated {ago(threat?.timestamp, now)} · {threat?.method === 'digest' || threat?.fallback ? 'digest' : 'model'}</p>
     </div>
   )
 }

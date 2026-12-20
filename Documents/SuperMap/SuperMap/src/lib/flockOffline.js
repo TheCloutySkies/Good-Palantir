@@ -159,7 +159,7 @@ export async function queryLocalFlock({ minLat, maxLat, minLon, maxLon, zoom = 8
   const west = Math.min(Number(minLon), Number(maxLon))
   const east = Math.max(Number(minLon), Number(maxLon))
   const matched = rows.filter((row) => row.lat >= south && row.lat <= north && row.lon >= west && row.lon <= east)
-  const clustered = z < 16
+  const clustered = matched.length > 12 && z < 16
   if (clustered) {
     const found = new Map()
     for (const row of matched) {
@@ -176,7 +176,7 @@ export async function queryLocalFlock({ minLat, maxLat, minLon, maxLon, zoom = 8
       if (row.brand) cluster.brands.set(row.brand, (cluster.brands.get(row.brand) || 0) + 1)
       if (row.operator) cluster.operators.set(row.operator, (cluster.operators.get(row.operator) || 0) + 1)
     }
-    const clusters = [...found.values()].map((cluster) => {
+    const built = [...found.values()].map((cluster) => {
       const out = {
         id: cluster.id,
         lat: Number((cluster.lat / cluster.count).toFixed(5)),
@@ -187,14 +187,16 @@ export async function queryLocalFlock({ minLat, maxLat, minLon, maxLon, zoom = 8
       }
       if (cluster.count === 1) out.camera = cluster.sample
       return out
-    }).sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)).slice(0, 2500)
+    }).sort((a, b) => b.count - a.count || a.id.localeCompare(b.id))
+    const clusters = built.filter((row) => row.count > 1).slice(0, 2500)
+    const cameras = built.filter((row) => row.count === 1 && row.camera).map((row) => row.camera).slice(0, 2000)
     return {
-      cameras: [],
+      cameras,
       clusters,
-      clustered: true,
+      clustered: clusters.length > 0,
       total: rows.length,
       matched: matched.length,
-      returned: clusters.length,
+      returned: cameras.length + clusters.length,
       truncated: matched.length > 2500,
       offline: true,
       source: 'DeFlock / FlockHopper',
@@ -202,15 +204,7 @@ export async function queryLocalFlock({ minLat, maxLat, minLon, maxLon, zoom = 8
     }
   }
   const cameras = spread(matched, Math.min(Math.max(Number(limit) || 2000, 1), 6000))
-  const clusters = spread(matched, 2500).map((row, index) => ({
-    id: `c16:${row.id || index}`,
-    lat: row.lat,
-    lon: row.lon,
-    count: 1,
-    brands: row.brand ? [row.brand] : [],
-    operators: row.operator ? [row.operator] : [],
-    camera: row,
-  }))
+  const clusters = []
   return {
     cameras,
     clusters,

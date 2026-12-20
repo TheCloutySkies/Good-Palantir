@@ -45,6 +45,13 @@ async function getEarthquakes(query = {}) {
         lon: coords?.[0],
         confidence: 'high',
         ...props,
+        mag: props.mag,
+        place: props.place || '',
+        depth: coords?.[2] ?? props.depth ?? null,
+        tsunami: props.tsunami,
+        felt: props.felt,
+        sig: props.sig,
+        url: props.url || (f.id ? `https://earthquake.usgs.gov/earthquakes/eventpage/${f.id}` : undefined),
       }
       const event = normalizeToEvent(raw, 'disaster', 'USGS')
       if (coords?.length >= 2) {

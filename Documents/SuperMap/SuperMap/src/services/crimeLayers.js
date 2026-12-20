@@ -91,6 +91,50 @@ export async function fetchCrimeStates(year) {
 
 /** Join state-summary rates onto US states polygons for choropleth fill. */
 export async function buildCrimeStateChoropleth(metric = 'violentRate', year) {
+  if (!year) {
+    try {
+      const { readCachedCrimeBootstrap, loadCrimeBootstrap } = await import('../lib/crimeCache')
+      const cached = readCachedCrimeBootstrap() || await loadCrimeBootstrap().catch(() => null)
+      const polygons = cached?.polygons?.features
+      if (Array.isArray(polygons) && polygons.length) {
+        const rows = Array.isArray(cached.states) ? cached.states : []
+        const byName = new Map()
+        const byAbbr = new Map()
+        for (const row of rows) {
+          if (row.name) byName.set(String(row.name).toLowerCase(), row)
+          if (row.abbr) byAbbr.set(String(row.abbr).toUpperCase(), row)
+        }
+        const features = polygons.map((feature) => {
+          const props = feature.properties || {}
+          const row = byName.get(String(props.name || '').toLowerCase())
+            || byAbbr.get(String(props.abbr || '').toUpperCase())
+            || null
+          const rate = row ? Number(row[metric]) : Number(props[metric])
+          return {
+            ...feature,
+            properties: {
+              ...props,
+              name: row?.name || props.name || '',
+              abbr: row?.abbr || props.abbr || '',
+              violentRate: row?.violentRate ?? props.violentRate ?? null,
+              propertyRate: row?.propertyRate ?? props.propertyRate ?? null,
+              homicideRate: row?.homicideRate ?? props.homicideRate ?? null,
+              violentCrime: row?.violentCrime ?? null,
+              propertyCrime: row?.propertyCrime ?? null,
+              homicide: row?.homicide ?? null,
+              violentChange: row?.violentChange ?? null,
+              propertyChange: row?.propertyChange ?? null,
+              population: row?.population ?? null,
+              year: row?.year ?? null,
+              rateValue: Number.isFinite(rate) ? rate : null,
+              metric,
+            },
+          }
+        })
+        return { type: 'FeatureCollection', features }
+      }
+    } catch { /* fall through to the live state layer */ }
+  }
   const [geo, payload] = await Promise.all([fetchUsStatesGeoJson(), fetchCrimeStates(year)])
   const rows = Array.isArray(payload?.data) ? payload.data : []
   const byName = new Map()

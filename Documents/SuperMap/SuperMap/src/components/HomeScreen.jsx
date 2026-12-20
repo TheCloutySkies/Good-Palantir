@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 import axios from 'axios'
 import RadialMenu from './RadialMenu'
-import { LatestBulletin } from '../features/bulletin/BulletinBoardView'
+import { LatestBulletin } from '../features/social/SocialView'
 import ItemMenu from '../features/accounts/ItemMenu'
 import CommunityMapView from './CommunityMapView'
 import DataFreshness from './DataFreshness'
@@ -548,6 +548,37 @@ export default function HomeScreen({
                       </ul>
                     </div>
                   )}
+                  {Array.isArray(threatSummary.highlights) && threatSummary.highlights.length > 0 && (
+                    <div className="home-screen-threat-highlights">
+                      <h3 className="home-screen-threat-bullets-title">Top developments</h3>
+                      <ul className="home-screen-threat-highlight-list">
+                        {threatSummary.highlights.slice(0, 5).map((item, i) => (
+                          <li key={item.id || i} className="home-screen-threat-highlight">
+                            <div className="home-screen-threat-highlight-head">
+                              {item.url ? (
+                                <a href={item.url} target="_blank" rel="noopener noreferrer" className="home-screen-threat-highlight-title">
+                                  {item.title}
+                                </a>
+                              ) : (
+                                <span className="home-screen-threat-highlight-title">{item.title}</span>
+                              )}
+                              {Number(item.risk_score) >= 4 && (
+                                <span className="home-screen-threat-risk">{Number(item.risk_score)}/5</span>
+                              )}
+                            </div>
+                            {item.summary && (
+                              <p className="home-screen-threat-highlight-summary">{item.summary}</p>
+                            )}
+                            {(item.why || item.place || item.source) && (
+                              <p className="home-screen-threat-highlight-why">
+                                {item.why || [item.place, item.source].filter(Boolean).join(' · ')}
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {threatSummary.sources && threatSummary.sources.length > 0 && (
                     <p className="home-screen-threat-sources">
                       Sources: {threatSummary.sources.slice(0, 8).join(', ')}
@@ -560,7 +591,9 @@ export default function HomeScreen({
                     </button>
                     <p className="home-screen-threat-updated">
                       Updated: {threatSummary.timestamp ? new Date(threatSummary.timestamp).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '—'}
-                      {threatSummary.fallback && <span className="home-screen-threat-fallback"> (title-only summary)</span>}
+                      {threatSummary.method === 'digest' || threatSummary.fallback
+                        ? <span className="home-screen-threat-fallback"> (deterministic digest)</span>
+                        : threatSummary.method === 'model' ? <span className="home-screen-threat-fallback"> (AI model summary)</span> : null}
                     </p>
                   </div>
                 </div>

@@ -89,16 +89,57 @@ service cloud.firestore {
         || exists(/databases/$(database)/documents/friend_requests/$(b + '__' + a));
     }
     function profileFields() {
-      return request.resource.data.uid == request.auth.uid
-        && !request.resource.data.keys().hasAny(['email', 'vaultLock', 'admin', 'isAdmin'])
-        && (!request.resource.data.keys().hasAny(['displayName']) || request.resource.data.displayName is string)
-        && (!request.resource.data.keys().hasAny(['bio']) || request.resource.data.bio.size() <= 400)
-        && (!request.resource.data.keys().hasAny(['bulletinTagline']) || request.resource.data.bulletinTagline.size() <= 120)
-        && (!request.resource.data.keys().hasAny(['visibility']) || request.resource.data.visibility in ['public', 'private'])
-        && (!request.resource.data.keys().hasAny(['showPals']) || request.resource.data.showPals in ['everyone', 'pals', 'nobody'])
-        && (!request.resource.data.keys().hasAny(['searchable']) || request.resource.data.searchable is bool)
-        && (!request.resource.data.keys().hasAny(['pals'])
-          || (request.resource.data.pals is list && request.resource.data.pals.size() <= 200));
+      let data = request.resource.data;
+      return data.uid == request.auth.uid
+        && !data.keys().hasAny(['email', 'vaultLock', 'admin', 'isAdmin'])
+        && (!data.keys().hasAny(['displayName']) || data.displayName is string)
+        && (!data.keys().hasAny(['bio']) || data.bio == null || (data.bio is string && data.bio.size() <= 400))
+        && (!data.keys().hasAny(['bulletinTagline']) || data.bulletinTagline == null || (data.bulletinTagline is string && data.bulletinTagline.size() <= 120))
+        && (!data.keys().hasAny(['visibility']) || data.visibility in ['public', 'private'])
+        && (!data.keys().hasAny(['showPals']) || data.showPals in ['everyone', 'pals', 'nobody'])
+        && (!data.keys().hasAny(['searchable']) || data.searchable is bool)
+        && (!data.keys().hasAny(['pals'])
+          || (data.pals is list && data.pals.size() <= 200))
+        && (!data.keys().hasAny(['mood']) || data.mood == null || (data.mood is string && data.mood.size() <= 120))
+        && (!data.keys().hasAny(['headline']) || data.headline == null || (data.headline is string && data.headline.size() <= 120))
+        && (!data.keys().hasAny(['aboutMe']) || data.aboutMe == null || (data.aboutMe is string && data.aboutMe.size() <= 2000))
+        && (!data.keys().hasAny(['interests']) || data.interests == null || (data.interests is string && data.interests.size() <= 1000))
+        && (!data.keys().hasAny(['music']) || data.music == null || (data.music is string && data.music.size() <= 500))
+        && (!data.keys().hasAny(['photoURL']) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!data.keys().hasAny(['profileTheme']) || data.profileTheme in ['midnight', 'matrix', 'sunset', 'ocean', 'vapor', 'forest', 'classic', 'mono', 'custom'])
+        && (!data.keys().hasAny(['customCss']) || data.customCss == null || (data.customCss is string && data.customCss.size() <= 4000))
+        && (!data.keys().hasAny(['topFriends'])
+          || (data.topFriends is list && data.topFriends.size() <= 12))
+        && (!data.keys().hasAny(['profileViews']) || data.profileViews is number)
+        && (!data.keys().hasAny(['lastActiveMs']) || data.lastActiveMs is number);
+    }
+    function profileViewChange(uid) {
+      return signedIn()
+        && request.auth.uid != uid
+        && changedOnly(['profileViews'])
+        && request.resource.data.keys().hasAny(['profileViews'])
+        && request.resource.data.profileViews is number
+        && request.resource.data.profileViews == resource.data.get('profileViews', 0) + 1;
+    }
+    function boardMemberChange() {
+      let before = resource.data.get('memberUids', []);
+      let after = request.resource.data.memberUids;
+      let beforeCount = resource.data.get('memberCount', 0);
+      return notGuest()
+        && changedOnly(['memberUids', 'memberCount'])
+        && after is list
+        && after.size() <= 5000
+        && request.resource.data.memberCount is number
+        && (
+          (after.hasAll([request.auth.uid])
+            && !before.hasAll([request.auth.uid])
+            && after.size() == before.size() + 1
+            && request.resource.data.memberCount == beforeCount + 1)
+          || (before.hasAll([request.auth.uid])
+            && !after.hasAll([request.auth.uid])
+            && after.size() == before.size() - 1
+            && request.resource.data.memberCount == beforeCount - 1)
+        );
     }
     function onlyPalList() {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pals'])
@@ -120,10 +161,23 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if signedIn();
       allow create: if isOwner(uid) && profileFields();
-      allow update: if (isOwner(uid) && profileFields()) || palListChange(uid);
+      allow update: if (isOwner(uid) && profileFields()) || palListChange(uid) || profileViewChange(uid);
       allow delete: if isOwner(uid);
       match /private/{docId} {
         allow read, write: if isOwner(uid);
+      }
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if notGuest()
+          && notBanned()
+          && request.resource.data.authorUid == request.auth.uid
+          && request.resource.data.body is string
+          && request.resource.data.body.size() > 0
+          && request.resource.data.body.size() <= 1000;
+        allow update: if false;
+        allow delete: if isAdmin()
+          || (signedIn() && request.auth.uid == uid)
+          || (notGuest() && resource.data.authorUid == request.auth.uid);
       }
     }
 
@@ -185,7 +239,8 @@ service cloud.firestore {
       allow update: if isAdmin()
         || (notGuest() && resource.data.createdBy == request.auth.uid
             && request.resource.data.createdBy == request.auth.uid)
-        || (notGuest() && notBanned() && boardCountersOnly());
+        || (notGuest() && notBanned() && boardCountersOnly())
+        || (notGuest() && notBanned() && boardMemberChange());
       allow delete: if isAdmin() || (notGuest() && resource.data.createdBy == request.auth.uid);
     }
 
@@ -220,6 +275,76 @@ service cloud.firestore {
         && request.resource.data.body.size() <= 12000;
       allow update: if notGuest() && resource.data.authorUid == request.auth.uid;
       allow delete: if isAdmin() || (notGuest() && resource.data.authorUid == request.auth.uid);
+    }
+
+    // Bulletins are the public social feed: anyone signed in reads, real
+    // accounts write, and each bulletin owns its comment subcollection.
+    match /bulletins/{bulletinId} {
+      allow read: if true;
+      allow create: if notGuest()
+        && notBanned()
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.body is string
+        && request.resource.data.body.size() > 0
+        && request.resource.data.body.size() <= 4000
+        && (!request.resource.data.keys().hasAny(['title'])
+          || request.resource.data.title == null
+          || (request.resource.data.title is string && request.resource.data.title.size() <= 180));
+      allow update: if isAdmin()
+        || (notGuest() && resource.data.authorUid == request.auth.uid
+          && request.resource.data.authorUid == request.auth.uid);
+      allow delete: if isAdmin() || (notGuest() && resource.data.authorUid == request.auth.uid);
+      match /comments/{commentId} {
+        allow read: if true;
+        allow create: if notGuest()
+          && notBanned()
+          && request.resource.data.authorUid == request.auth.uid
+          && request.resource.data.body is string
+          && request.resource.data.body.size() > 0
+          && request.resource.data.body.size() <= 2000;
+        allow update: if false;
+        allow delete: if isAdmin() || (notGuest() && resource.data.authorUid == request.auth.uid);
+      }
+    }
+
+    // Photo albums are scoped to one owner; photos are owned by whoever
+    // uploaded them. Anyone signed in reads; only the owner adds or removes.
+    match /albums/{albumId} {
+      allow read: if true;
+      allow create: if notGuest()
+        && notBanned()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 100;
+      allow update: if isAdmin()
+        || (notGuest() && resource.data.ownerUid == request.auth.uid
+          && request.resource.data.ownerUid == request.auth.uid);
+      allow delete: if isAdmin() || (notGuest() && resource.data.ownerUid == request.auth.uid);
+      match /photos/{photoId} {
+        allow read: if true;
+        allow create: if notGuest()
+          && notBanned()
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.url is string
+          && request.resource.data.url.size() > 0
+          && request.resource.data.url.size() <= 1000;
+        allow update: if false;
+        allow delete: if isAdmin() || (notGuest() && resource.data.ownerUid == request.auth.uid);
+      }
+    }
+
+    // The public activity stream. Entries are immutable and owned by their actor.
+    match /activity/{activityId} {
+      allow read: if true;
+      allow create: if notGuest()
+        && notBanned()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.type in ['bulletin', 'comment', 'photo', 'status', 'pal', 'group', 'profile']
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 300;
+      allow update: if false;
+      allow delete: if isAdmin() || (notGuest() && resource.data.actorUid == request.auth.uid);
     }
 
     match /community_pins/{pinId} {

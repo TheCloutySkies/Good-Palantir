@@ -645,8 +645,9 @@ function threatSummaryFile() {
 function isGoodThreatSummary(payload) {
   if (!payload || typeof payload.summary !== 'string') return false
   const s = payload.summary.trim()
-  if (!s) return false
-  if (payload.fallback && /no (recent|threat-tagged)|no recent articles/i.test(s)) return false
+  if (s.length < 24) return false
+  if (payload._warming) return false
+  if (payload.fallback && /threat assessment is warming up/i.test(s)) return false
   return true
 }
 
@@ -674,6 +675,15 @@ function writePersistedThreatSummary(payload) {
     }
     // Allow first-write only if nothing exists? Prefer not to persist empty.
     return false
+  }
+  // A model-written summary stays for six hours rather than being replaced by
+  // a deterministic digest generated while the model was rate-limited.
+  if (payload.fallback) {
+    const existing = readPersistedThreatSummary()
+    if (existing && !existing.fallback && isGoodThreatSummary(existing)) {
+      const age = Date.now() - Date.parse(existing.updatedAt || existing.timestamp || 0)
+      if (age > 0 && age < 6 * 60 * 60 * 1000) return false
+    }
   }
   try {
     const file = threatSummaryFile()
@@ -709,7 +719,17 @@ function presentThreat(payload) {
   if (!payload || typeof payload !== 'object') return payload
   const threat_level = payload.threat_level === 'GUARDED' ? '' : (payload.threat_level || '')
   const average_score = payload.average_score ?? averageFromVisibleFeeds()
-  return { ...payload, threat_level, average_score: average_score ?? null }
+  // Older persisted summaries predate highlights/method; present them in the
+  // current shape so the clients never have to guess.
+  return {
+    ...payload,
+    threat_level,
+    average_score: average_score ?? null,
+    bullets: Array.isArray(payload.bullets) ? payload.bullets : [],
+    highlights: Array.isArray(payload.highlights) ? payload.highlights : [],
+    method: payload.method || (payload.fallback ? 'digest' : 'model'),
+    scored_items: payload.scored_items ?? 0,
+  }
 }
 
 function threatPayloadFromResult(result) {
@@ -721,13 +741,17 @@ function threatPayloadFromResult(result) {
     average_score: result.average_score ?? null,
     sources: result.sources || [],
     timestamp: result.timestamp || new Date().toISOString(),
-    bullets: result.bullets,
-    fallback: result.fallback,
+    bullets: Array.isArray(result.bullets) ? result.bullets : [],
+    highlights: Array.isArray(result.highlights) ? result.highlights : [],
+    fallback: Boolean(result.fallback),
+    method: result.method || (result.fallback ? 'digest' : 'model'),
     high_risk_count: result.high_risk_count || 0,
+    scored_items: result.scored_items || 0,
     top_risks: Array.isArray(result.top_risks) ? result.top_risks : [],
     webSources: Array.isArray(result.webSources) ? result.webSources : [],
     doomsdayClock: result.doomsdayClock || null,
     economy: result.economy || null,
+    updatedAt: result.updatedAt || result.timestamp || new Date().toISOString(),
   })
 }
 
@@ -742,9 +766,9 @@ function rebuildThreatSummaryBackground(reason = 'batch') {
         console.log('[threat-summary] rebuild produced empty/fallback; keeping last-good (', reason, ')')
         return
       }
-      threatSummaryCache.set('threat-summary', payload)
+      threatSummaryCache.set('threat-summary', payload, payload.fallback ? 10 * 60 : 60 * 60)
       writePersistedThreatSummary(payload)
-      console.log('[threat-summary] rebuilt after', reason)
+      console.log('[threat-summary] rebuilt after', reason, 'method=', payload.method || (payload.fallback ? 'digest' : 'model'))
     } catch (e) {
       console.warn('[threat-summary] rebuild failed:', e.message)
     }
@@ -754,7 +778,7 @@ function rebuildThreatSummaryBackground(reason = 'batch') {
 function persistThreatSummaryIfGood(result) {
   const payload = threatPayloadFromResult(result)
   if (!isGoodThreatSummary(payload)) return false
-  threatSummaryCache.set('threat-summary', payload)
+  threatSummaryCache.set('threat-summary', payload, payload.fallback ? 10 * 60 : 60 * 60)
   return writePersistedThreatSummary(payload)
 }
 
@@ -778,8 +802,11 @@ router.get('/threat-summary', async (req, res) => {
   // Instant paint whenever anything usable exists
   if (lastGood && !(forceRefresh && waitForNew)) {
     if (!cached && persisted) threatSummaryCache.set(cacheKey, persisted)
-    if (forceRefresh || !cached) {
-      rebuildThreatSummaryBackground(forceRefresh ? 'refresh' : 'disk-seed')
+    const ageMs = Date.now() - Date.parse(lastGood.updatedAt || lastGood.timestamp || 0)
+    const staleDigest = Boolean(lastGood.fallback) && ageMs > 10 * 60 * 1000
+    const staleModel = ageMs > 45 * 60 * 1000
+    if (forceRefresh || !cached || staleDigest || staleModel) {
+      rebuildThreatSummaryBackground(forceRefresh ? 'refresh' : staleDigest ? 'digest-retry' : 'stale')
     }
     return res.json(presentThreat(lastGood))
   }
@@ -808,7 +835,7 @@ router.get('/threat-summary', async (req, res) => {
     const result = await threatSummaryService.getThreatSummary()
     const payload = threatPayloadFromResult(result)
     if (isGoodThreatSummary(payload)) {
-      threatSummaryCache.set(cacheKey, payload)
+      threatSummaryCache.set(cacheKey, payload, payload.fallback ? 10 * 60 : 60 * 60)
       writePersistedThreatSummary(payload)
       return res.json(payload)
     }
@@ -1372,7 +1399,28 @@ async function fetchUsgsEarthquakes(query = {}) {
     }
   }
   const upstream = await axios.get(USGS_EARTHQUAKES_URL, { params, timeout: 12000 })
-  const features = (upstream.data?.features || []).slice(0, limit)
+  const features = (upstream.data?.features || []).slice(0, limit).map((feature) => {
+    const props = feature?.properties || {}
+    const coords = Array.isArray(feature?.geometry?.coordinates) ? feature.geometry.coordinates : []
+    const mag = Number(props.mag ?? props.magnitude)
+    const place = String(props.place || '').trim()
+    const title = String(props.title || '').trim()
+    const cleanPlace = place || title.replace(/^M\s*[\d.]+\s*-\s*/i, '').trim()
+    return {
+      ...feature,
+      properties: {
+        ...props,
+        id: feature.id || props.id,
+        title: title || (Number.isFinite(mag) ? `M ${mag.toFixed(1)} - ${cleanPlace || 'Earthquake'}` : cleanPlace || 'Earthquake'),
+        mag: Number.isFinite(mag) ? mag : props.mag,
+        place: cleanPlace,
+        time: Number(props.time) || props.time,
+        depth: coords.length >= 3 ? Number(coords[2]) : props.depth,
+        url: props.url || (feature.id ? `https://earthquake.usgs.gov/earthquakes/eventpage/${feature.id}` : ''),
+        source: 'USGS',
+      },
+    }
+  })
   return {
     type: 'FeatureCollection',
     features,

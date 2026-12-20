@@ -42,3 +42,23 @@ export function isIosNativeApp() {
 export function isAndroidNativeApp() {
   return isNativeApp() && isAndroidNative()
 }
+
+/**
+ * Which screens have a native implementation on this platform.
+ *
+ * The iPhone wrapper has native screens for every mobile route. Android ports
+ * them in phases; a screen not in this set keeps the web phone shell until its
+ * Compose version lands.
+ */
+const ANDROID_NATIVE_SCREENS = new Set([
+  'home',
+  'tools',
+  'handover',
+  'search',
+])
+
+export function usesNativeScreen(name) {
+  if (isIosNativeApp()) return true
+  if (isAndroidNativeApp()) return ANDROID_NATIVE_SCREENS.has(name)
+  return false
+}

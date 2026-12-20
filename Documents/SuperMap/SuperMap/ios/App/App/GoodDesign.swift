@@ -517,6 +517,7 @@ struct GoodSettingsDivider: View {
     }
 }
 
+/// A small flat tag: 4px corners, neutral background and a thin tinted border.
 struct GoodPill: View {
     let text: String
     var tint: Color = GoodStyle.blue
@@ -525,10 +526,14 @@ struct GoodPill: View {
         Text(text)
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(tint.opacity(0.14))
-            .clipShape(Capsule())
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(GoodStyle.card2.opacity(0.6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(tint.opacity(0.55), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .lineLimit(1)
     }
 }

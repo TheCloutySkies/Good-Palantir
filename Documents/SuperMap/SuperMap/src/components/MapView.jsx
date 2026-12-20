@@ -99,11 +99,11 @@ const FLOCK_ICON_ID = 'flock-camera-marker'
 /* DeFlock records the bearing each ALPR camera faces, so the view can be drawn as
    the wedge it reads plates through. The arc and the range are the estimate: a
    plate is read over roughly 40° at about 30 m, and the popup says so. */
-const FLOCK_CONE_HALF_ANGLE_DEG = 20
-const FLOCK_CONE_RANGE_M = 30
+const FLOCK_CONE_HALF_ANGLE_DEG = 30
+const FLOCK_CONE_RANGE_M = 85
 const FLOCK_CONE_STEPS = 8
 /** Below this zoom the whole country is in view and a cone per camera is noise. */
-const FLOCK_CONE_MIN_ZOOM = 14
+const FLOCK_CONE_MIN_ZOOM = 12
 /** The last fetched camera set, so a pan can redraw cones without fetching again. */
 let flockCameraFeatures = []
 
@@ -176,8 +176,8 @@ function buildFlockCones(map) {
     minzoom: FLOCK_CONE_MIN_ZOOM,
     paint: {
       'fill-color': '#4DA6FF',
-      'fill-opacity': 0.2,
-      'fill-outline-color': '#93CBFF',
+      'fill-opacity': 0.42,
+      'fill-outline-color': '#B7DCFF',
     },
   }, before)
   // A pale fill alone washes out over the light topo basemap, so the two edges
@@ -188,9 +188,9 @@ function buildFlockCones(map) {
     source: 'intel-flock-cones',
     minzoom: FLOCK_CONE_MIN_ZOOM,
     paint: {
-      'line-color': '#4DA6FF',
-      'line-width': 1,
-      'line-opacity': 0.55,
+      'line-color': '#93CBFF',
+      'line-width': 2,
+      'line-opacity': 0.9,
     },
   })
 }
@@ -862,7 +862,7 @@ function addOrUpdateLayer(map, layerToggles, onLoading, getRadarWanted) {
           id: 'intel-flock-cameras-icon',
           type: 'symbol',
           source: 'intel-flock-cameras',
-          filter: ['!', ['has', 'point_count']],
+          filter: ['any', ['!', ['has', 'point_count']], ['==', ['get', 'point_count'], 1]],
           layout: {
             'icon-image': FLOCK_ICON_ID,
             'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.65, 16, 1.15],
@@ -895,7 +895,7 @@ function addOrUpdateLayer(map, layerToggles, onLoading, getRadarWanted) {
         id: 'intel-flock-cameras-clusters',
         type: 'circle',
         source: 'intel-flock-cameras',
-        filter: ['has', 'point_count'],
+        filter: ['>', ['get', 'point_count'], 1],
         paint: {
           'circle-color': '#4DA6FF',
           'circle-opacity': 0.75,
@@ -908,7 +908,7 @@ function addOrUpdateLayer(map, layerToggles, onLoading, getRadarWanted) {
         id: 'intel-flock-cameras-cluster-count',
         type: 'symbol',
         source: 'intel-flock-cameras',
-        filter: ['has', 'point_count'],
+        filter: ['>', ['get', 'point_count'], 1],
         layout: {
           'text-field': ['get', 'point_count_abbreviated'],
           'text-size': 11,
@@ -921,7 +921,7 @@ function addOrUpdateLayer(map, layerToggles, onLoading, getRadarWanted) {
         id: 'intel-flock-cameras-layer',
         type: 'circle',
         source: 'intel-flock-cameras',
-        filter: ['!', ['has', 'point_count']],
+        filter: ['any', ['!', ['has', 'point_count']], ['==', ['get', 'point_count'], 1]],
         paint: {
           'circle-color': '#4DA6FF',
           'circle-radius': 5,
@@ -3275,7 +3275,8 @@ export default function MapView({
     } catch (_) {}
   }, [activeView, mapInstance])
 
-  // Live Webcams: lazy multi-source fetch by viewport once zoom ≥ MIN_WEBCAM_ZOOM.
+  // Live Webcams: one cached fetch per quantized view; markers stay on the map
+  // while the next view loads and nothing clears on a small pan.
   useEffect(() => {
     const map = mapRef.current
     if (!map || !mapReadyRef.current) return
@@ -3294,8 +3295,16 @@ export default function MapView({
     let cancelled = false
     let debounceTimer = null
     let abortCtrl = null
-
+    let lastKey = ''
+    let lastCount = 0
+    const viewCache = new Map()
     const emptyFc = () => ({ type: 'FeatureCollection', features: [] })
+    const hold = () => {
+      try {
+        const helpers = addOrUpdateLayer(map, {}, onLoadingChange)
+        helpers.addLiveWebcams(emptyFc())
+      } catch (_) {}
+    }
 
     const runFetch = () => {
       if (cancelled || !map.getStyle?.()) return
@@ -3304,32 +3313,47 @@ export default function MapView({
         setWebcamZoomHint(true)
         setWebcamEmptyHint(false)
         setWebcamStatusMsg('')
-        try {
-          const helpers = addOrUpdateLayer(map, {}, onLoadingChange)
-          helpers.addLiveWebcams(emptyFc())
-        } catch (_) {}
+        lastKey = ''
         return
       }
       setWebcamZoomHint(false)
       const b = map.getBounds()
-      const bbox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]
+      const round = (value) => Math.round(value * 100) / 100
+      const west = round(b.getWest())
+      const south = round(b.getSouth())
+      const east = round(b.getEast())
+      const north = round(b.getNorth())
+      const key = `${west},${south},${east},${north}`
+      if (key === lastKey) return
+      lastKey = key
+      const cached = viewCache.get(key)
+      if (cached) {
+        lastCount = cached.length
+        const helpers = addOrUpdateLayer(map, {}, onLoadingChange)
+        helpers.addLiveWebcams(cached.length ? { type: 'FeatureCollection', features: cached } : emptyFc())
+        setWebcamEmptyHint(!cached.length)
+        setWebcamStatusMsg(cached.length ? '' : 'No webcams in this view — pan or zoom to a camera corridor')
+        return
+      }
       if (abortCtrl) abortCtrl.abort()
       abortCtrl = new AbortController()
-      onLoadingChange?.(true)
-      fetchWindyWebcams(bbox, { signal: abortCtrl.signal, limit: 50 })
+      if (!lastCount) onLoadingChange?.(true)
+      fetchWindyWebcams([west, south, east, north], { signal: abortCtrl.signal, limit: 60 })
         .then((geoJson) => {
           if (cancelled || !mapRef.current || !mapReadyRef.current) return
           if (activeViewRef.current !== 'live-webcams') return
+          const features = Array.isArray(geoJson?.features) ? geoJson.features : []
+          viewCache.set(key, features)
+          if (viewCache.size > 40) viewCache.delete(viewCache.keys().next().value)
+          lastCount = features.length
           const helpers = addOrUpdateLayer(map, {}, onLoadingChange)
-          const fc = geoJson || emptyFc()
-          helpers.addLiveWebcams(fc)
-          const count = Array.isArray(fc.features) ? fc.features.length : 0
-          if (count === 0) {
+          helpers.addLiveWebcams(features.length ? { type: 'FeatureCollection', features } : emptyFc())
+          if (features.length === 0) {
             setWebcamEmptyHint(true)
             setWebcamStatusMsg(
               geoJson?.error
                 ? 'Could not load webcams for this view'
-                : 'No webcams in this view — pan to CA / NYC traffic corridors or zoom out slightly',
+                : 'No webcams in this view — pan or zoom to a camera corridor',
             )
           } else {
             setWebcamEmptyHint(false)
@@ -3338,12 +3362,9 @@ export default function MapView({
         })
         .catch((err) => {
           if (err?.name === 'AbortError' || cancelled) return
-          try {
-            const helpers = addOrUpdateLayer(map, {}, onLoadingChange)
-            helpers.addLiveWebcams(emptyFc())
-          } catch (_) {}
-          setWebcamEmptyHint(true)
-          setWebcamStatusMsg('Could not load webcams for this view')
+          // Keep whatever cameras were already drawn; do not wipe the layer.
+          setWebcamEmptyHint(!lastCount)
+          if (!lastCount) setWebcamStatusMsg('Could not load webcams for this view')
         })
         .finally(() => {
           if (!cancelled) onLoadingChange?.(false)

@@ -6,6 +6,7 @@ import { wakeApiEarly } from './lib/homeBootstrap.js'
 import { isAndroidNativeApp, isNativeApp } from './lib/nativePlatform.js'
 import { installNativeGeolocation } from './lib/nativeGeolocation.js'
 import { installBackupBridge } from './lib/backupBridge.js'
+import { preloadCrimeCache } from './lib/crimeCache.js'
 import NativeRouteBridge from './lib/nativeRouteBridge.jsx'
 import 'xp.css/dist/XP.css'
 // Base and legacy sheets first, XP last: the shell must win the cascade.
@@ -48,6 +49,8 @@ installBackupBridge()
 
 // Overlap Render cold start with JS parse / React mount
 wakeApiEarly()
+// Preload the compact crime bootstrap during setup so Crime opens instantly.
+setTimeout(() => { preloadCrimeCache().catch(() => {}) }, 400)
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

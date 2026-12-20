@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import './CrimeDashboard.css'
 import { getApiBase } from '../lib/homeBootstrap'
+import { loadCrimeBootstrap } from '../lib/crimeCache'
 
 const API_BASE = getApiBase()
 
@@ -100,7 +101,7 @@ export default function CrimeDashboard({ onFlyToCity }) {
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    Promise.all([
+    const loadLive = () => Promise.all([
       getJson('/api/crime/stats'),
       getJson('/api/crime/national-trends'),
       getJson('/api/crime/types'),
@@ -125,6 +126,23 @@ export default function CrimeDashboard({ onFlyToCity }) {
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
+
+    loadCrimeBootstrap()
+      .then((boot) => {
+        if (cancelled) return null
+        if (!boot || !boot.stats) return loadLive()
+        setStats(boot.stats)
+        setTrends(Array.isArray(boot.trends) ? boot.trends : [])
+        setTypes(Array.isArray(boot.types) ? boot.types : [])
+        setArrests(boot.arrests || null)
+        setHomicide(boot.homicide || null)
+        setHate(Array.isArray(boot.hate) ? boot.hate : [])
+        setAttribution('FBI UCR · PlainCrime · FBI hate crime')
+        setError(null)
+        setLoading(false)
+        return null
+      })
+      .catch(() => { if (!cancelled) loadLive() })
     return () => { cancelled = true }
   }, [])
 

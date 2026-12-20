@@ -807,13 +807,14 @@ struct GoodVaultChip: View {
                 }
                 Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             }
-            .foregroundStyle(on ? Color.white : GoodStyle.ink)
+            .foregroundStyle(on ? GoodStyle.blue : GoodStyle.ink)
             .padding(.horizontal, 12)
             .frame(minHeight: 34)
-            .background(on ? GoodStyle.blue : GoodStyle.card2)
-            .clipShape(Capsule())
+            .background(GoodStyle.card2)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .overlay(
-                Capsule().strokeBorder(on ? Color.clear : GoodStyle.line, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(on ? GoodStyle.blue : GoodStyle.line, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)

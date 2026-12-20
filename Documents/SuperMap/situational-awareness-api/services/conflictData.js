@@ -28,6 +28,11 @@ function noteText(value) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, 500)
 }
 
+function subtypeLabel(value) {
+  const text = String(value || '').trim()
+  return text ? ` · ${text}` : ''
+}
+
 function acledFeature(row) {
   const lat = Number(row.latitude)
   const lon = Number(row.longitude)
@@ -36,20 +41,35 @@ function acledFeature(row) {
   if (!Number.isFinite(fatalities) || fatalities < 5) return null
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null
   const place = [row.location, row.country].filter(Boolean).join(', ')
-  const subtype = row.sub_event_type ? ` · ${row.sub_event_type}` : ''
+  const actors = [row.actor1, row.actor2 || row.actor_2].filter(Boolean).join(' vs ')
+  const who = actors || 'unidentified actors'
+  const where = row.location || row.country || 'an unlisted location'
+  const headline = `${row.event_type} in ${where}${actors ? `: ${actors}` : ''}`
+  const notified = noteText(row.notes)
+  const detail = [
+    `${row.event_type}${row.sub_event_type ? ` (${row.sub_event_type})` : ''} reported in ${place || where}`,
+    actors ? `between ${actors}` : '',
+    `on ${row.event_date || 'an unknown date'}`,
+    `with ${fatalities} reported ${fatalities === 1 ? 'fatality' : 'fatalities'}.`,
+    notified,
+  ].filter(Boolean).join(' ')
   return {
     type: 'Feature',
     id: row.event_id_cnty || undefined,
     properties: {
       kind: 'conflict',
       source: 'ACLED',
-      title: place || row.event_type,
-      type: `${row.event_type}${subtype}`,
+      title: headline,
+      type: `${row.event_type || 'Armed event'}${subtypeLabel(row.sub_event_type)}`,
+      eventType: row.event_type || '',
+      subtype: row.sub_event_type || '',
+      detail,
       place,
+      country: row.country || '',
       date: row.event_date || '',
       fatalities,
-      actor: row.actor1 || '',
-      notes: noteText(row.notes),
+      actor: actors,
+      notes: detail,
       link: 'https://acleddata.com/',
     },
     geometry: { type: 'Point', coordinates: [lon, lat] },
@@ -231,6 +251,17 @@ function conflictRows(csv) {
     const day = column[1]
     const date = /^\d{8}$/.test(day) ? `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}` : ''
     const where = place ? place.split(',')[0] : ''
+    const actorsText = actors.join(' and ')
+    const headline = layer === 'report'
+      ? `${label} reported${where ? ` in ${where}` : ''}${actorsText ? ` involving ${actorsText}` : ''}`
+      : (actorsText ? `${label} in ${where || 'the region'}: ${actorsText}` : `${label}${where ? ` in ${where}` : ''}`)
+    const coverage = [articles ? `${articles} articles` : '', mentions ? `${mentions} mentions` : ''].filter(Boolean).join(', ')
+    const detail = [
+      `${label}${where ? ` reported in ${place || where}` : ''}${date ? ` on ${date}` : ''}.`,
+      actorsText ? `Actors named in the report: ${actorsText}.` : '',
+      coverage ? `Coverage: ${coverage}.` : '',
+      layer === 'report' ? 'This is a news report about the event, not a confirmed incident record.' : 'This is a coded conflict event from the GDELT event stream.',
+    ].filter(Boolean).join(' ')
     rows.push({
       articles,
       layer,
@@ -240,14 +271,16 @@ function conflictRows(csv) {
         properties: {
           kind: layer,
           source: 'GDELT',
-          title: layer === 'report'
-            ? `${label} reported${where ? ` in ${where}` : ''}`
-            : (actors.length ? `${label}: ${actors.join(' and ')}` : `${label}${where ? ` in ${where}` : ''}`),
+          title: headline,
           type: layer === 'report' ? 'News report' : label,
+          eventType: label,
+          detail,
           place,
           date,
-          actor: actors.join(', '),
-          notes: articles ? `Covered by ${articles} articles.` : '',
+          actor: actorsText,
+          notes: detail,
+          articles,
+          mentions,
           link: column[60] || 'https://www.gdeltproject.org/',
         },
         geometry: { type: 'Point', coordinates: [lon, lat] },
@@ -367,11 +400,12 @@ async function liveuamapGeoJson() {
         properties: {
           kind: 'report',
           source: 'Liveuamap',
-          title: title.slice(0, 140),
+          title: title.slice(0, 180),
           type: 'Conflict report',
+          detail: noteText(item.description || '') || title,
           place: place.label || '',
           date: Number.isFinite(date) ? new Date(date).toISOString().slice(0, 10) : '',
-          notes: noteText(item.description || ''),
+          notes: noteText(item.description || '') || title,
           link: String(item.link || ''),
         },
         geometry: { type: 'Point', coordinates: [place.lon, place.lat] },

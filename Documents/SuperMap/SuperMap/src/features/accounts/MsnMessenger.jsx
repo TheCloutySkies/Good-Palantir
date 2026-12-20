@@ -268,6 +268,39 @@ function MsnMenuBar({ menus, open, onOpen, onClose }) {
   )
 }
 
+const URL_RE = /(https?:\/\/[^\s<>"']+|(?:www\.)?(?:x\.com|twitter\.com)\/[^\s<>"']+)/gi
+
+function normalizeHref(raw) {
+  const text = String(raw || '').trim()
+  if (/^https?:\/\//i.test(text)) return text
+  return `https://${text}`
+}
+
+/** Render message text with clickable links (X posts open directly). */
+function bodyWithLinks(body) {
+  const text = String(body || '')
+  if (!text) return null
+  const parts = []
+  let last = 0
+  let match
+  URL_RE.lastIndex = 0
+  while ((match = URL_RE.exec(text)) !== null) {
+    if (match.index > last) parts.push(text.slice(last, match.index))
+    const raw = match[0].replace(/[.,;:!?)]+$/, '')
+    const trailing = match[0].slice(raw.length)
+    const href = normalizeHref(raw)
+    parts.push(
+      <a key={`${match.index}-${raw}`} href={href} target="_blank" rel="noopener noreferrer" className="msn-link" onClick={(event) => event.stopPropagation()}>
+        {raw}
+      </a>,
+    )
+    if (trailing) parts.push(trailing)
+    last = match.index + match[0].length
+  }
+  if (last < text.length) parts.push(text.slice(last))
+  return parts
+}
+
 export default function MsnMessenger() {
   const navigate = useNavigate()
   const account = useSuperMapAccount()
@@ -1300,7 +1333,7 @@ export default function MsnMessenger() {
                                   ▤ {message.media.name || 'Attachment'}
                                 </a>
                               ) : null}
-                              {message.body ? <p className="msn-text">{message.body}</p> : null}
+                              {message.body ? <p className="msn-text">{bodyWithLinks(message.body)}</p> : null}
                               {reactions.length ? (
                                 <div className="msn-reactions">
                                   {reactions.map(([emoji, uids]) => (
@@ -1566,6 +1599,37 @@ export default function MsnMessenger() {
                 <input type="checkbox" checked={typingOn} onChange={(event) => setTypingOn(event.target.checked)} />
                 Typing indicators — let the chat see when you are typing
               </label>
+              {active ? (
+                <>
+                  <label className="msn-field">
+                    Disappearing messages in this chat
+                    <select
+                      value={String(active.disappearMs || '')}
+                      onChange={(event) => setConversationTimer(activeId, Number(event.target.value) || 0).catch((error) => setSendError(error.message || 'Could not save that timer'))}
+                    >
+                      <option value="">Off</option>
+                      {DISAPPEAR_CHOICES.map((choice) => <option key={choice.id} value={choice.ms}>{choice.label}</option>)}
+                    </select>
+                  </label>
+                  <div className="msn-settings-actions">
+                    <button type="button" onClick={() => { setBox(activeId, active?.box?.[user?.uid] === 'archived' ? 'inbox' : 'archived'); setSettingsOpen(false) }}>
+                      {active?.box?.[user?.uid] === 'archived' ? 'Unarchive chat' : 'Archive chat'}
+                    </button>
+                    <button
+                      type="button"
+                      className="msn-danger-btn"
+                      onClick={() => {
+                        if (typeof window !== 'undefined' && !window.confirm('Delete this chat from your list? It disappears from your messages.')) return
+                        setBox(activeId, 'deleted')
+                        setSettingsOpen(false)
+                        closeChat()
+                      }}
+                    >
+                      Delete chat
+                    </button>
+                  </div>
+                </>
+              ) : null}
               <p className="msn-hint">Photos, files and voice notes stay in the chat like any message; the disappearing timer still applies. These settings are kept on this device.</p>
               <div className="msn-dialog-actions">
                 <button type="button" onClick={() => setSettingsOpen(false)}>Done</button>

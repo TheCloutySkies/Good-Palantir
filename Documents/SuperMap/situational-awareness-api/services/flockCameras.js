@@ -317,26 +317,31 @@ async function flockCamerasInBox({ minLat, maxLat, minLon, maxLon, zoom, limit }
   const hiLon = Math.max(west, east)
   const matched = rowsInBox(rows, loLat, hiLat, loLon, hiLon)
 
-  // Clusters at every zoom. At close zooms a cluster of one carries its camera,
-  // so the map still opens a single camera with a tap.
-  const clustered = z < 16
+  // A sparse view shows individual cameras, never clusters (and never a
+  // cluster bubble that says "1"). Dense views cluster below zoom 16; any
+  // single-camera cluster is handed back as a camera row.
+  const SPARSE_LIMIT = 12
+  const sparse = matched.length <= SPARSE_LIMIT
+  const clustered = !sparse && z < 16
   let cameras = []
   let clusters = []
   let truncated = false
   if (clustered) {
     const result = clustersFor(matched, z)
-    clusters = result.clusters
+    clusters = result.clusters.filter((cluster) => cluster.count > 1)
+    const singles = result.clusters
+      .filter((cluster) => cluster.count === 1 && cluster.camera)
+      .map((cluster) => cluster.camera)
+    cameras = singles.length > lim ? spreadRows(singles, lim) : singles
     truncated = result.truncated || matched.length > MAX_CLUSTERS
   } else {
-    const result = clustersFor(matched, z)
-    clusters = result.clusters
-    truncated = result.truncated || matched.length > lim
     cameras = matched.length > lim ? spreadRows(matched, lim) : matched
+    truncated = matched.length > cameras.length
   }
   const value = {
     total: rows.length,
     matched: matched.length,
-    returned: clustered ? clusters.length : cameras.length,
+    returned: cameras.length + clusters.length,
     clustered,
     zoom: z,
     cameras,

@@ -5,6 +5,7 @@ import { LEVEL_THRESHOLDS, levelFromRatio } from '../lib/crimeLevels'
 import SexOffendersMap from './SexOffendersMap'
 import './CrimeIntelligenceView.css'
 import { getApiBase } from '../lib/homeBootstrap'
+import { loadCrimeBootstrap } from '../lib/crimeCache'
 import { THIELBOT_BLURB, THIELBOT_LOGO_SRC } from '../lib/thielbotCopy'
 
 const API_BASE = getApiBase()
@@ -618,6 +619,7 @@ export default function CrimeIntelligenceView({ focusSegment = null, focusEntity
   const [offenderMetro, setOffenderMetro] = useState('') // '' = US country view (metro pins)
   const [offenderMarkers, setOffenderMarkers] = useState([])
   const [offenderMetros, setOffenderMetros] = useState([])
+  const bootstrapMetros = useRef([])
   const [offenderMeta, setOffenderMeta] = useState(null)
   const [offenderLoading, setOffenderLoading] = useState(false)
   const [selectedOffenderId, setSelectedOffenderId] = useState(null)
@@ -643,7 +645,7 @@ export default function CrimeIntelligenceView({ focusSegment = null, focusEntity
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    Promise.all([
+    const loadLive = () => Promise.all([
       getJson('/api/crime/stats'),
       getJson('/api/crime/national-trends'),
       getJson('/api/crime/states'),
@@ -651,9 +653,8 @@ export default function CrimeIntelligenceView({ focusSegment = null, focusEntity
       getJson('/api/crime/arrests'),
       getJson('/api/crime/homicide'),
       getJson('/api/crime/hate-crime').catch(() => ({ data: [] })),
-      buildCrimeStateChoropleth('violentRate').catch(() => null),
     ])
-      .then(([s, t, st, ty, a, h, hc, choropleth]) => {
+      .then(([s, t, st, ty, a, h, hc]) => {
         if (cancelled) return
         setStats(s.data)
         const trendRows = Array.isArray(t.data) ? t.data : []
@@ -663,7 +664,6 @@ export default function CrimeIntelligenceView({ focusSegment = null, focusEntity
         setArrests(a.data)
         setHomicide(h.data)
         setHateCrime(Array.isArray(hc?.data) ? hc.data : [])
-        setMapFeatures(choropleth?.features || [])
         setAttribution(s.meta?.attribution || st.meta?.attribution)
         if (trendRows.length) {
           setNationalYear(Number(trendRows[trendRows.length - 1].year))
@@ -676,6 +676,34 @@ export default function CrimeIntelligenceView({ focusSegment = null, focusEntity
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
+
+    buildCrimeStateChoropleth('violentRate').catch(() => null).then((choropleth) => {
+      if (!cancelled && choropleth?.features) setMapFeatures(choropleth.features)
+    })
+
+    loadCrimeBootstrap()
+      .then((boot) => {
+        if (cancelled) return null
+        if (!boot || !boot.stats) return loadLive()
+        const trendRows = Array.isArray(boot.trends) ? boot.trends : []
+        setStats(boot.stats)
+        setTrends(trendRows)
+        setStates(Array.isArray(boot.states) ? boot.states : [])
+        setTypes(Array.isArray(boot.types) ? boot.types : [])
+        setArrests(boot.arrests || null)
+        setHomicide(boot.homicide || null)
+        setHateCrime(Array.isArray(boot.hate) ? boot.hate : [])
+        if (Array.isArray(boot.metroMarkers)) {
+          bootstrapMetros.current = boot.metroMarkers
+          setOffenderMetros(boot.metroMarkers)
+        }
+        setAttribution('FBI UCR · PlainCrime · FBI hate crime')
+        if (trendRows.length) setNationalYear(Number(trendRows[trendRows.length - 1].year))
+        setError(null)
+        setLoading(false)
+        return null
+      })
+      .catch(() => { if (!cancelled) loadLive() })
     return () => { cancelled = true }
   }, [])
 
@@ -957,6 +985,13 @@ export default function CrimeIntelligenceView({ focusSegment = null, focusEntity
 
         // Country overview: pins only until the map is zoomed into metro detail.
         if (!offenderMapDetail) {
+          if (bootstrapMetros.current.length) {
+            if (cancelled) return
+            setOffenderMarkers([])
+            setOffenderMetros(bootstrapMetros.current)
+            setOffenderLoading(false)
+            return
+          }
           const payload = await getJson('/api/crime/sex-offenders/markers?pinsOnly=1')
           if (cancelled) return
           setOffenderMarkers([])

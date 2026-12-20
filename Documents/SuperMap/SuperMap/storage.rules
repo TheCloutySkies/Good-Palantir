@@ -34,6 +34,17 @@ service firebase.storage {
         || request.auth.uid == resource.metadata.uploaderUid
       );
     }
+    // Profile photos and album photos are public to read and owned by the uid
+    // stamped in both the path and the object metadata on upload.
+    match /profile_media/{uid}/{allPaths=**} {
+      allow read: if true;
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.metadata.uploaderUid == request.auth.uid
+        && request.resource.size <= 8 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null && request.auth.uid == uid;
+    }
     // A secure drop is ciphertext; the key lives in the link fragment and never
     // reaches the server. The id is unguessable, no listing is allowed.
     match /secure_drops/{dropId} {

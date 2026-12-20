@@ -294,17 +294,25 @@ struct GoodBarButton: View {
                 Image(systemName: symbol)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(GoodStyle.ink)
-                    .frame(width: 40, height: 40)
-                    .background(GoodStyle.card2)
-                    .clipShape(Circle())
+                    .frame(width: 40, height: 38)
+                    .background(GoodStyle.panel)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(GoodStyle.line, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 if badge > 0 {
                     Text(badge > 9 ? "9+" : "\(badge)")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 4)
-                        .frame(minWidth: 17, minHeight: 17)
+                        .frame(minWidth: 17, minHeight: 16)
                         .background(GoodStyle.red)
-                        .clipShape(Capsule())
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .strokeBorder(GoodStyle.panel, lineWidth: 1.5)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                         .offset(x: 4, y: -2)
                 }
             }
@@ -362,16 +370,14 @@ struct GoodPrimaryButton: View {
                 }
                 Text(title).font(.system(size: 15, weight: .semibold))
             }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, minHeight: 46)
-            .background(
-                LinearGradient(
-                    colors: [tint, tint.opacity(0.82)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+            .foregroundStyle(tint)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(tint.opacity(0.12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(tint, lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -391,13 +397,13 @@ struct GoodSecondaryButton: View {
                 Text(title).font(.system(size: 15, weight: .semibold))
             }
             .foregroundStyle(GoodStyle.ink)
-            .frame(maxWidth: .infinity, minHeight: 46)
-            .background(GoodStyle.card2)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(GoodStyle.card2.opacity(0.65))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .strokeBorder(GoodStyle.line, lineWidth: 1)
             )
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -565,10 +571,11 @@ struct GoodHomeRoot: View {
                                 } label: {
                                     Text(label)
                                         .font(.system(size: 15, weight: prefs.theme == value ? .semibold : .regular))
-                                        .foregroundStyle(prefs.theme == value ? Color.white : GoodStyle.ink)
+                                        .foregroundStyle(prefs.theme == value ? GoodStyle.blue : GoodStyle.ink)
                                         .frame(maxWidth: .infinity, minHeight: 44)
-                                        .background(prefs.theme == value ? GoodStyle.blue : GoodStyle.card2)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .background(prefs.theme == value ? GoodStyle.blue.opacity(0.08) : GoodStyle.card2)
+                                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(prefs.theme == value ? GoodStyle.blue : GoodStyle.line, lineWidth: 1))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityAddTraits(prefs.theme == value ? [.isSelected] : [])
@@ -584,10 +591,11 @@ struct GoodHomeRoot: View {
                                 } label: {
                                     Text(label)
                                         .font(.system(size: 15, weight: prefs.textSize == value ? .semibold : .regular))
-                                        .foregroundStyle(prefs.textSize == value ? Color.white : GoodStyle.ink)
+                                        .foregroundStyle(prefs.textSize == value ? GoodStyle.blue : GoodStyle.ink)
                                         .frame(maxWidth: .infinity, minHeight: 44)
-                                        .background(prefs.textSize == value ? GoodStyle.blue : GoodStyle.card2)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .background(prefs.textSize == value ? GoodStyle.blue.opacity(0.08) : GoodStyle.card2)
+                                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(prefs.textSize == value ? GoodStyle.blue : GoodStyle.line, lineWidth: 1))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityAddTraits(prefs.textSize == value ? [.isSelected] : [])
@@ -687,7 +695,8 @@ struct GoodHomeRoot: View {
             .padding(.horizontal, 10)
             .frame(minHeight: 34)
             .background(GoodStyle.card2)
-            .clipShape(Capsule())
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -783,10 +792,67 @@ struct GoodHomeRoot: View {
                         .foregroundStyle(GoodStyle.dim)
                         .lineSpacing(3)
                 }
-                if !data.threatMeta.isEmpty {
-                    Text(data.threatMeta)
+                if !data.threatMeta.isEmpty || !data.threatMethod.isEmpty {
+                    Text([
+                        data.threatMeta,
+                        data.threatMethod == "digest" ? "Deterministic digest" : (data.threatMethod == "model" ? "Model summary" : ""),
+                    ].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(GoodStyle.dim)
+                }
+                if !data.threatHighlights.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("TOP DEVELOPMENTS")
+                            .font(.system(size: 10, weight: .heavy))
+                            .tracking(0.8)
+                            .foregroundStyle(GoodStyle.dim)
+                        ForEach(data.threatHighlights.prefix(5)) { highlight in
+                            Button {
+                                if !highlight.url.isEmpty { GoodLinks.open(highlight.url) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Text(highlight.title)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(GoodStyle.ink)
+                                            .multilineTextAlignment(.leading)
+                                        Spacer(minLength: 4)
+                                        if highlight.riskScore >= 4 {
+                                            Text("RISK \(Int(highlight.riskScore))/5")
+                                                .font(.system(size: 9, weight: .heavy))
+                                                .tracking(0.4)
+                                                .foregroundStyle(GoodStyle.red)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 3)
+                                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(GoodStyle.red.opacity(0.55), lineWidth: 1))
+                                        }
+                                    }
+                                    if !highlight.summary.isEmpty {
+                                        Text(highlight.summary)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(GoodStyle.ink.opacity(0.85))
+                                            .lineSpacing(2)
+                                            .lineLimit(3)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                    if !highlight.why.isEmpty || !highlight.source.isEmpty {
+                                        Text(highlight.why.isEmpty ? highlight.source : highlight.why)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(GoodStyle.dim)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(GoodStyle.card2)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(highlight.url.isEmpty)
+                        }
+                    }
                 }
                 if let doom {
                     Button {
@@ -819,7 +885,8 @@ struct GoodHomeRoot: View {
                         }
                         .padding(10)
                         .background(GoodStyle.amber.opacity(0.10))
-                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
@@ -836,11 +903,12 @@ struct GoodHomeRoot: View {
                                             .font(.system(size: 11, weight: .semibold))
                                             .lineLimit(1)
                                     }
-                                    .foregroundStyle(GoodStyle.blue)
+                                    .foregroundStyle(GoodStyle.ink)
                                     .padding(.horizontal, 9)
-                                    .frame(minHeight: 28)
-                                    .background(GoodStyle.blue.opacity(0.12))
-                                    .clipShape(Capsule())
+                                    .frame(minHeight: 30)
+                                    .background(GoodStyle.card2)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -933,8 +1001,9 @@ struct GoodHomeRoot: View {
                         .foregroundStyle(GoodStyle.blue)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 38)
-                        .background(GoodStyle.blue.opacity(0.14))
-                        .clipShape(Capsule())
+                        .background(GoodStyle.blue.opacity(0.06))
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.blue, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
             }
@@ -1031,8 +1100,9 @@ struct GoodHomeRoot: View {
                                     .foregroundStyle(GoodStyle.amber)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(GoodStyle.amber.opacity(0.15))
-                                    .clipShape(Capsule())
+                                    .background(GoodStyle.amber.opacity(0.10))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.amber.opacity(0.6), lineWidth: 1))
                                 Text(hazard.title)
                                     .font(.system(size: 14, weight: .medium))
                                     .foregroundStyle(GoodStyle.ink)
@@ -2089,21 +2159,27 @@ struct GoodAvatar: View {
     let emoji: String
     var size: CGFloat = 48
     var presence: String = ""
+    var photoURL: String = ""
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            Text(emoji.isEmpty ? "◈" : emoji)
-                .font(.system(size: size * 0.48))
-                .frame(width: size, height: size)
-                .background(
-                    LinearGradient(
-                        colors: [GoodStyle.card2, GoodStyle.card],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(GoodStyle.line, lineWidth: 1))
+            Group {
+                if !photoURL.isEmpty, let url = URL(string: photoURL) {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image.resizable().scaledToFill()
+                        default:
+                            emojiFace
+                        }
+                    }
+                } else {
+                    emojiFace
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+            .overlay(Circle().strokeBorder(GoodStyle.line, lineWidth: 1))
             if !presence.isEmpty {
                 Circle()
                     .fill(goodPresenceColor(presence))
@@ -2112,6 +2188,46 @@ struct GoodAvatar: View {
             }
         }
     }
+
+    private var emojiFace: some View {
+        Text(emoji.isEmpty ? "◈" : emoji)
+            .font(.system(size: size * 0.48))
+            .frame(width: size, height: size)
+            .background(
+                LinearGradient(
+                    colors: [GoodStyle.card2, GoodStyle.card],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+    }
+}
+
+/// Turn URLs in a message (x.com posts included) into tappable links.
+func goodLinkedMessageText(_ raw: String) -> AttributedString {
+    let text = raw
+    var output = AttributedString(text)
+    guard let regex = try? NSRegularExpression(pattern: #"https?://[^\s<>\"]+|(?:www\.)?(?:x\.com|twitter\.com)/[^\s<>\"]+"#, options: [.caseInsensitive]) else {
+        return output
+    }
+    let ns = text as NSString
+    let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+    for match in matches {
+        guard match.range.location != NSNotFound,
+              let swiftRange = Range(match.range, in: text),
+              let attrRange = Range(swiftRange, in: output) else { continue }
+        var token = String(text[swiftRange])
+        token = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)\"'"))
+        var href = token
+        if !href.lowercased().hasPrefix("http://") && !href.lowercased().hasPrefix("https://") {
+            href = "https://" + href
+        }
+        if let url = URL(string: href) {
+            output[attrRange].link = url
+            output[attrRange].underlineStyle = Text.LineStyle(pattern: .solid)
+        }
+    }
+    return output
 }
 
 private func goodThreadStamp(_ ms: Double) -> String {
@@ -2162,11 +2278,15 @@ struct GoodMessengerRoot: View {
     }
 
     private var chats: [GoodConversation] {
-        data.conversations.filter { !$0.request && !($0.isRoom && !$0.joined && !$0.publicRoom) }
+        data.conversations.filter { !$0.request && !$0.archived && !($0.isRoom && !$0.joined && !$0.publicRoom) }
             .filter { row in
                 // A public room is listed under Rooms until joined; once joined it stays in Chats.
                 !(row.isRoom && !row.joined)
             }
+    }
+
+    private var archivedChats: [GoodConversation] {
+        data.conversations.filter { !$0.request && $0.archived }
     }
 
     private var rooms: [GoodConversation] {
@@ -2199,6 +2319,12 @@ struct GoodMessengerRoot: View {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return requests }
         return requests.filter { "\($0.name) \($0.lastBody)".lowercased().contains(needle) }
+    }
+
+    private var filteredArchived: [GoodConversation] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return archivedChats }
+        return archivedChats.filter { "\($0.name) \($0.handle) \($0.lastBody)".lowercased().contains(needle) }
     }
 
     private var filteredRooms: [GoodConversation] {
@@ -2240,7 +2366,7 @@ struct GoodMessengerRoot: View {
                 .preferredColorScheme(GoodLayoutPrefs.shared.theme == "light" ? .light : .dark)
         }
         .sheet(isPresented: $showSettings) {
-            GoodMessageSettingsSheet(readReceipts: $readReceipts, typingOn: $typingOn, mediaAuto: $mediaAuto)
+            GoodMessageSettingsSheet(store: store, conversation: active, readReceipts: $readReceipts, typingOn: $typingOn, mediaAuto: $mediaAuto)
                 .presentationDetents([.medium, .large])
                 .preferredColorScheme(GoodLayoutPrefs.shared.theme == "light" ? .light : .dark)
         }
@@ -2256,10 +2382,8 @@ struct GoodMessengerRoot: View {
                         store.send(["type": "openPerson", "person": target.person?.payload ?? [:]])
                     }
                 },
-                onOpenProfile: {
-                    if let person = target.person {
-                        store.send(["type": "openProfile", "person": person.payload])
-                    }
+                onOpenProfile: { person in
+                    store.send(["type": "openProfile", "person": person.payload])
                 },
                 onClose: { profile = nil }
             )
@@ -2299,7 +2423,7 @@ struct GoodMessengerRoot: View {
                 Button {
                     openProfile(for: active)
                 } label: {
-                    GoodAvatar(emoji: active.emoji, size: 38, presence: active.isDirect ? active.presence : "")
+                    GoodAvatar(emoji: active.emoji, size: 38, presence: active.isDirect ? active.presence : "", photoURL: active.members.first?.photoURL ?? "")
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open \(active.name)'s profile")
@@ -2360,8 +2484,8 @@ struct GoodMessengerRoot: View {
                         .foregroundStyle(GoodStyle.blue)
                         .frame(width: 40, height: 40)
                         .background(GoodStyle.card2)
-                        .clipShape(Circle())
-                        .overlay(Circle().strokeBorder(GoodStyle.line, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                 }
                 .accessibilityLabel("New chat, group or room")
                 GoodBarButton(symbol: "gearshape.fill", label: "Message settings") { showSettings = true }
@@ -2420,7 +2544,7 @@ struct GoodMessengerRoot: View {
                                 store.send(["type": "openPerson", "person": person.payload])
                             } label: {
                                 HStack(spacing: 12) {
-                                    GoodAvatar(emoji: person.emoji, size: 44, presence: person.presence)
+                                    GoodAvatar(emoji: person.emoji, size: 44, presence: person.presence, photoURL: person.photoURL)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(person.displayName)
                                             .font(.system(size: 15, weight: .semibold))
@@ -2446,11 +2570,23 @@ struct GoodMessengerRoot: View {
                         }
                     }
                     if tab == 0 {
-                        if filteredChats.isEmpty && !data.searching && data.people.isEmpty {
+                        if filteredChats.isEmpty && filteredArchived.isEmpty && !data.searching && data.people.isEmpty {
                             emptyList
                         }
                         ForEach(filteredChats) { row in
                             conversationRow(row, isRoomRow: false)
+                        }
+                        if !filteredArchived.isEmpty {
+                            Text("ARCHIVED")
+                                .font(.system(size: 10, weight: .heavy))
+                                .tracking(1)
+                                .foregroundStyle(GoodStyle.dim)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 18)
+                                .padding(.bottom, 4)
+                            ForEach(filteredArchived) { row in
+                                archivedRow(row)
+                            }
                         }
                     } else if tab == 1 {
                         if filteredRequests.isEmpty {
@@ -2520,8 +2656,8 @@ struct GoodMessengerRoot: View {
         .padding(.trailing, 4)
         .frame(minHeight: 44)
         .background(GoodStyle.card2)
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
     }
 
     private func conversationRow(_ row: GoodConversation, isRoomRow: Bool) -> some View {
@@ -2529,7 +2665,7 @@ struct GoodMessengerRoot: View {
             store.send(["type": "select", "conversationId": row.id])
         } label: {
             HStack(spacing: 12) {
-                GoodAvatar(emoji: row.emoji, size: 52, presence: row.isDirect ? row.presence : "")
+                GoodAvatar(emoji: row.emoji, size: 52, presence: row.isDirect ? row.presence : "", photoURL: row.members.first?.photoURL ?? "")
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         Text(row.name)
@@ -2540,20 +2676,18 @@ struct GoodMessengerRoot: View {
                             Text("GROUP")
                                 .font(.system(size: 9, weight: .heavy))
                                 .tracking(0.5)
-                                .foregroundStyle(GoodStyle.blue)
+                                .foregroundStyle(GoodStyle.dim)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
-                                .background(GoodStyle.blue.opacity(0.14))
-                                .clipShape(Capsule())
+                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(GoodStyle.line, lineWidth: 1))
                         } else if row.isRoom {
                             Text(row.joined ? "ROOM" : "PUBLIC")
                                 .font(.system(size: 9, weight: .heavy))
                                 .tracking(0.5)
-                                .foregroundStyle(GoodStyle.green)
+                                .foregroundStyle(GoodStyle.dim)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
-                                .background(GoodStyle.green.opacity(0.14))
-                                .clipShape(Capsule())
+                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(GoodStyle.line, lineWidth: 1))
                         }
                         if let ms = row.updatedMs, ms > 0 {
                             Text(gpDateText(ms))
@@ -2568,7 +2702,7 @@ struct GoodMessengerRoot: View {
                                 .padding(.horizontal, 6)
                                 .frame(minHeight: 18)
                                 .background(GoodStyle.blue)
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
                     }
                     Text([row.lastSender.isEmpty ? "" : "\(row.lastSender): ", row.lastBody.isEmpty ? (row.description.isEmpty ? row.handle : row.description) : row.lastBody].joined())
@@ -2583,6 +2717,49 @@ struct GoodMessengerRoot: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func archivedRow(_ row: GoodConversation) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                store.send(["type": "select", "conversationId": row.id])
+            } label: {
+                HStack(spacing: 12) {
+                    GoodAvatar(emoji: row.emoji, size: 44, presence: row.isDirect ? row.presence : "", photoURL: row.members.first?.photoURL ?? "")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.name)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(GoodStyle.ink)
+                            .lineLimit(1)
+                        Text(row.lastBody.isEmpty ? "Archived chat" : row.lastBody)
+                            .font(.system(size: 13))
+                            .foregroundStyle(GoodStyle.dim)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                store.send(["type": "archiveChat", "conversationId": row.id, "archive": false])
+            } label: {
+                Text("Unarchive")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(GoodStyle.ink)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 32)
+                    .background(GoodStyle.card2)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(GoodStyle.line).frame(height: 1).padding(.leading, 16)
+        }
     }
 
     private func requestRow(_ row: GoodConversation) -> some View {
@@ -2820,14 +2997,15 @@ struct GoodMessengerRoot: View {
     private var composer: some View {
         VStack(spacing: 0) {
             Rectangle().fill(GoodStyle.line).frame(height: 1)
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 PhotosPicker(selection: $photoPick, matching: .images, preferredItemEncoding: .automatic) {
                     Image(systemName: "photo")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(GoodStyle.blue)
+                        .foregroundStyle(GoodStyle.ink)
                         .frame(width: 38, height: 38)
                         .background(GoodStyle.card2)
-                        .clipShape(Circle())
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                 }
                 .accessibilityLabel("Send a photo")
                 Button {
@@ -2835,22 +3013,24 @@ struct GoodMessengerRoot: View {
                 } label: {
                     Image(systemName: "paperclip")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(GoodStyle.blue)
+                        .foregroundStyle(GoodStyle.ink)
                         .frame(width: 38, height: 38)
                         .background(GoodStyle.card2)
-                        .clipShape(Circle())
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Send a file")
                 Button {
                     toggleRecording()
                 } label: {
-                    Image(systemName: recording ? "stop.circle.fill" : "mic.fill")
+                    Image(systemName: recording ? "stop.fill" : "mic.fill")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(recording ? GoodStyle.red : GoodStyle.blue)
+                        .foregroundStyle(recording ? GoodStyle.red : GoodStyle.ink)
                         .frame(width: 38, height: 38)
                         .background(GoodStyle.card2)
-                        .clipShape(Circle())
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(recording ? GoodStyle.red : GoodStyle.line, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(recording ? "Stop and send voice note" : "Record a voice note")
@@ -2869,20 +3049,18 @@ struct GoodMessengerRoot: View {
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
-                        .background(canSend ? GoodStyle.blue : GoodStyle.card2)
-                        .clipShape(Circle())
+                        .foregroundStyle(canSend ? GoodStyle.blue : GoodStyle.dim)
+                        .frame(width: 38, height: 38)
+                        .background(canSend ? GoodStyle.blue.opacity(0.08) : GoodStyle.card2)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(canSend ? GoodStyle.blue : GoodStyle.line, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
                 .accessibilityLabel("Send")
             }
-            .padding(.leading, 8)
-            .padding(.trailing, 6)
-            .padding(.vertical, 4)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
         .background(GoodStyle.panel.ignoresSafeArea(edges: .bottom))
     }
@@ -2904,7 +3082,7 @@ struct GoodMessengerRoot: View {
     private func openProfile(for conversation: GoodConversation) {
         if conversation.isDirect {
             let person = conversation.members.first ?? GoodPerson(id: "unknown", displayName: conversation.name, emoji: conversation.emoji, handle: conversation.handle, presence: conversation.presence, tagline: conversation.tagline)
-            profile = GoodProfileTarget(person: person, personId: person.id, name: conversation.name, emoji: conversation.emoji, handle: conversation.handle, presence: conversation.presence, tagline: conversation.tagline, bio: "", conversationId: conversation.id, isGroup: false)
+            profile = GoodProfileTarget(person: person, personId: person.id, name: conversation.name, emoji: conversation.emoji, handle: conversation.handle, presence: conversation.presence, tagline: conversation.tagline, bio: person.bio, conversationId: conversation.id, isGroup: false)
         } else {
             profile = GoodProfileTarget(
                 person: nil,
@@ -2916,7 +3094,7 @@ struct GoodMessengerRoot: View {
                 tagline: conversation.description,
                 bio: "",
                 conversationId: conversation.id,
-                isGroup: true,
+                isGroup: !conversation.isRoom,
                 members: conversation.members
             )
         }
@@ -3033,7 +3211,7 @@ struct GoodProfileSheet: View {
     let myEmoji: String
     let messages: [GoodMessage]
     let onMessage: () -> Void
-    let onOpenProfile: () -> Void
+    let onOpenProfile: (GoodPerson) -> Void
     let onClose: () -> Void
     @State private var lightbox: String?
 
@@ -3048,7 +3226,7 @@ struct GoodProfileSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 8) {
                         GoodMark()
-                        Text(target.person == nil ? "Room details" : "Profile")
+                        Text(target.person == nil ? (target.isGroup ? "Group details" : "Room details") : "Profile")
                             .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(GoodStyle.ink)
                         Spacer(minLength: 6)
@@ -3056,7 +3234,7 @@ struct GoodProfileSheet: View {
                     }
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 14) {
-                            GoodAvatar(emoji: target.emoji, size: 74, presence: target.presence)
+                            GoodAvatar(emoji: target.emoji, size: 74, presence: target.presence, photoURL: target.person?.photoURL ?? "")
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(target.name)
                                     .font(.system(size: 24, weight: .bold))
@@ -3090,31 +3268,43 @@ struct GoodProfileSheet: View {
                                 .lineSpacing(3)
                         }
                         if target.isGroup {
-                            Text("Members")
+                            Text("MEMBERS · \(target.members.count + 1)")
                                 .font(.system(size: 11, weight: .heavy))
                                 .tracking(0.8)
                                 .foregroundStyle(GoodStyle.dim)
                             ForEach(target.members) { member in
-                                HStack(spacing: 10) {
-                                    GoodAvatar(emoji: member.emoji, size: 36, presence: member.presence)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(member.displayName)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(GoodStyle.ink)
-                                        if !member.handle.isEmpty {
-                                            Text("@\(member.handle)")
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(GoodStyle.dim)
+                                Button {
+                                    onOpenProfile(member)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        GoodAvatar(emoji: member.emoji, size: 38, presence: member.presence, photoURL: member.photoURL)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(member.displayName)
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundStyle(GoodStyle.ink)
+                                                .lineLimit(1)
+                                            if !member.handle.isEmpty {
+                                                Text("@\(member.handle)")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(GoodStyle.dim)
+                                                    .lineLimit(1)
+                                            }
                                         }
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(GoodStyle.dim)
                                     }
-                                    Spacer(minLength: 4)
+                                    .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
                         HStack(spacing: 8) {
-                            if target.person != nil {
+                            if let person = target.person {
                                 GoodPrimaryButton(title: "Message", symbol: "message.fill") { onMessage() }
-                                GoodSecondaryButton(title: "Open profile", symbol: "person.crop.circle") { onOpenProfile() }
+                                GoodSecondaryButton(title: "Open profile", symbol: "person.crop.circle") { onOpenProfile(person) }
                             } else {
                                 GoodSecondaryButton(title: "Close", symbol: "xmark") { onClose() }
                             }
@@ -3123,8 +3313,8 @@ struct GoodProfileSheet: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(GoodStyle.card)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                     if target.conversationId == "dm" || !target.isGroup {
                         Text("Media in this chat")
                             .font(.system(size: 11, weight: .heavy))
@@ -3214,7 +3404,7 @@ private struct GoodBubbleRow: View {
                 if message.mine { Spacer(minLength: 48) }
                 if showSender {
                     Button { onProfile() } label: {
-                        GoodAvatar(emoji: message.senderEmoji, size: 28)
+                        GoodAvatar(emoji: message.senderEmoji, size: 28, photoURL: conversation.members.first { $0.id == message.senderId }?.photoURL ?? "")
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open \(message.senderName)'s profile")
@@ -3248,9 +3438,10 @@ private struct GoodBubbleRow: View {
                         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                     }
                     if !message.body.isEmpty {
-                        Text(message.body)
+                        Text(goodLinkedMessageText(message.body))
                             .font(.system(size: 16))
                             .foregroundStyle(message.mine ? .white : GoodStyle.ink)
+                            .tint(message.mine ? .white : GoodStyle.blue)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
                             .background(
@@ -3284,9 +3475,9 @@ private struct GoodBubbleRow: View {
                                     }
                                     .padding(.horizontal, 7)
                                     .frame(minHeight: 26)
-                                    .background(reaction.mine ? GoodStyle.blue.opacity(0.16) : GoodStyle.card)
-                                    .clipShape(Capsule())
-                                    .overlay(Capsule().strokeBorder(reaction.mine ? GoodStyle.blue : GoodStyle.line, lineWidth: 1))
+                                    .background(reaction.mine ? GoodStyle.blue.opacity(0.08) : GoodStyle.card)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(reaction.mine ? GoodStyle.blue : GoodStyle.line, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("\(reaction.emoji) \(reaction.count)")
@@ -3311,6 +3502,13 @@ private struct GoodBubbleRow: View {
                 }
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == "http" || url.scheme == "https" {
+                GoodLinks.open(url.absoluteString)
+                return .handled
+            }
+            return .systemAction
+        })
     }
 
     private var readLabel: String {
@@ -3637,91 +3835,191 @@ struct GoodNewRoomSheet: View {
 }
 
 struct GoodMessageSettingsSheet: View {
+    @ObservedObject var store: GoodMessengerStore
+    let conversation: GoodConversation?
     @Binding var readReceipts: Bool
     @Binding var typingOn: Bool
     @Binding var mediaAuto: Bool
-    @State private var saved = false
+    @State private var confirmDelete = false
     @Environment(\.dismiss) private var dismiss
+
+    private let timers: [(label: String, ms: Double)] = [
+        ("Off", 0),
+        ("30 seconds", 30_000),
+        ("45 seconds", 45_000),
+        ("1 minute", 60_000),
+        ("10 minutes", 600_000),
+        ("30 minutes", 1_800_000),
+        ("1 hour", 3_600_000),
+        ("12 hours", 43_200_000),
+        ("24 hours", 86_400_000),
+        ("3 days", 259_200_000),
+        ("7 days", 604_800_000),
+        ("30 days", 2_592_000_000),
+    ]
+
+    private var currentMs: Double { conversation?.disappearMs ?? 0 }
+
+    private var currentTimerLabel: String {
+        timers.first { $0.ms == currentMs }?.label ?? "Off"
+    }
 
     var body: some View {
         ZStack {
             GoodStyle.bg.ignoresSafeArea()
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     Text("Message settings")
                         .font(.system(size: 22, weight: .bold))
                         .foregroundStyle(GoodStyle.ink)
-                    Toggle(isOn: $readReceipts) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Read receipts")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(GoodStyle.ink)
-                            Text("Show Read under your messages once the other person has opened the chat.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(GoodStyle.dim)
-                        }
+                    if let conversation {
+                        chatSection(conversation)
+                        Rectangle().fill(GoodStyle.line).frame(height: 1)
                     }
-                    .tint(GoodStyle.blue)
-                    Toggle(isOn: $typingOn) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Typing indicators")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(GoodStyle.ink)
-                            Text("Let the other people in the chat see when you are typing.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(GoodStyle.dim)
-                        }
-                    }
-                    .tint(GoodStyle.blue)
-                    Toggle(isOn: $mediaAuto) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Load photos in chats")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(GoodStyle.ink)
-                            Text("Photos and voice notes stay in the chat. Turn off to open them only when tapped.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(GoodStyle.dim)
-                        }
-                    }
-                    .tint(GoodStyle.blue)
-                    Text("Photos, files and voice notes are kept for the chat like any message; disappearing timers still apply. Settings are kept on this iPhone.")
+                    Text("MESSAGE SETTINGS")
+                        .font(.system(size: 10, weight: .heavy))
+                        .tracking(0.9)
+                        .foregroundStyle(GoodStyle.dim)
+                    settingToggle(title: "Read receipts", detail: "Show Read under your messages once the other person has opened the chat.", isOn: $readReceipts)
+                    settingToggle(title: "Typing indicators", detail: "Let the other people in the chat see when you are typing.", isOn: $typingOn)
+                    settingToggle(title: "Load photos in chats", detail: "Photos and voice notes stay in the chat. Turn off to open them only when tapped.", isOn: $mediaAuto)
+                    Text("Photos, files and voice notes are kept for the chat like any message; disappearing timers still apply. These settings are kept on this iPhone.")
                         .font(.system(size: 12))
                         .foregroundStyle(GoodStyle.dim)
                         .lineSpacing(2)
                     GoodPrimaryButton(title: "Done", symbol: "checkmark") { dismiss() }
                 }
-                .padding(18)
+                .padding(16)
+                .padding(.bottom, 20)
             }
         }
+        .alert("Delete this chat?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) {
+                if let conversation {
+                    store.send(["type": "deleteChat", "conversationId": conversation.id])
+                }
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It disappears from your messages. The other people in the chat keep their copy.")
+        }
+    }
+
+    @ViewBuilder
+    private func chatSection(_ conversation: GoodConversation) -> some View {
+        Text("THIS CHAT")
+            .font(.system(size: 10, weight: .heavy))
+            .tracking(0.9)
+            .foregroundStyle(GoodStyle.dim)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Disappearing messages")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(GoodStyle.ink)
+                Spacer(minLength: 6)
+                Menu {
+                    ForEach(timers, id: \.ms) { timer in
+                        Button(timer.label) {
+                            store.send(["type": "setTimer", "conversationId": conversation.id, "ms": timer.ms])
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(currentTimerLabel)
+                            .font(.system(size: 13, weight: .semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(GoodStyle.ink)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(GoodStyle.card2)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
+                }
+            }
+            Text(currentMs > 0
+                ? "New messages disappear for everyone in this chat after \(currentTimerLabel.lowercased())."
+                : "New messages stay in this chat until one of you deletes them.")
+                .font(.system(size: 12))
+                .foregroundStyle(GoodStyle.dim)
+                .lineSpacing(2)
+        }
+        GoodSecondaryButton(
+            title: conversation.archived ? "Unarchive chat" : "Archive chat",
+            symbol: conversation.archived ? "tray.and.arrow.up" : "archivebox"
+        ) {
+            store.send(["type": "archiveChat", "conversationId": conversation.id, "archive": !conversation.archived])
+            dismiss()
+        }
+        Button {
+            confirmDelete = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "trash")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("Delete chat")
+                    .font(.system(size: 14, weight: .semibold))
+            }
+            .foregroundStyle(GoodStyle.red)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(GoodStyle.card2)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.red.opacity(0.55), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func settingToggle(title: String, detail: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(GoodStyle.ink)
+                Text(detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(GoodStyle.dim)
+            }
+        }
+        .tint(GoodStyle.blue)
     }
 }
 
 // MARK: - Shared bars for the rebuilt screens
 
+/// Flat underline tabs: no filled capsule, a 2px accent line marks the choice.
 struct GoodSegmentedBar: View {
     let items: [String]
     @Binding var selection: Int
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 20) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, title in
                     Button {
                         selection = index
                     } label: {
-                        Text(title)
-                            .font(.system(size: 13, weight: selection == index ? .semibold : .medium))
-                            .foregroundStyle(selection == index ? Color.white : GoodStyle.ink)
-                            .padding(.horizontal, 13)
-                            .frame(minHeight: 34)
-                            .background(selection == index ? GoodStyle.blue : GoodStyle.card2)
-                            .clipShape(Capsule())
-                            .overlay(Capsule().strokeBorder(selection == index ? Color.clear : GoodStyle.line, lineWidth: 1))
+                        VStack(spacing: 0) {
+                            Text(title)
+                                .font(.system(size: 14, weight: selection == index ? .semibold : .regular))
+                                .foregroundStyle(selection == index ? GoodStyle.blue : GoodStyle.dim)
+                                .lineLimit(1)
+                                .padding(.vertical, 10)
+                            Rectangle()
+                                .fill(selection == index ? GoodStyle.blue : Color.clear)
+                                .frame(height: 2)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selection == index ? [.isSelected] : [])
                 }
             }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(GoodStyle.line.opacity(0.55)).frame(height: 1)
         }
     }
 }

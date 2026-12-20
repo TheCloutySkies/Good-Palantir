@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { getApiBase } from '../lib/homeBootstrap'
 import { useSheetBack } from '../lib/sheetBack'
 import LoadingBar from '../components/LoadingBar'
+import { loadCrimeBootstrap } from '../lib/crimeCache'
 
 const API_BASE = getApiBase()
 
@@ -53,11 +54,20 @@ export default function MobileCrime() {
 
   useEffect(() => {
     let cancelled = false
-    Promise.all([getJson('/api/crime/stats'), getJson('/api/crime/states')])
-      .then(([statsPayload, statePayload]) => {
+    loadCrimeBootstrap()
+      .then((boot) => {
         if (cancelled) return
-        setStats(statsPayload.data || null)
-        setStates(Array.isArray(statePayload.data) ? statePayload.data : [])
+        if (boot && (boot.stats || Array.isArray(boot.states))) {
+          setStats(boot.stats || null)
+          setStates(Array.isArray(boot.states) ? boot.states : [])
+          return null
+        }
+        return Promise.all([getJson('/api/crime/stats'), getJson('/api/crime/states')])
+          .then(([statsPayload, statePayload]) => {
+            if (cancelled) return
+            setStats(statsPayload.data || null)
+            setStates(Array.isArray(statePayload.data) ? statePayload.data : [])
+          })
       })
       .catch((failure) => {
         if (!cancelled) setError(failure.message || 'The crime data did not load.')

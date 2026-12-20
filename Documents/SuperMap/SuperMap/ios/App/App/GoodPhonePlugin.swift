@@ -49,6 +49,8 @@ public class GoodPhonePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "dismissCrime", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "presentMaps", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateMaps", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "updateMapsWebcams", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "updateMapsAircraft", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "dismissMaps", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "presentForensics", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "dismissForensics", returnType: CAPPluginReturnPromise),
@@ -57,6 +59,7 @@ public class GoodPhonePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getOfflineState", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "refreshOffline", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setMyArea", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getPrewarmedCrime", returnType: CAPPluginReturnPromise),
     ]
 
     static weak var shared: GoodPhonePlugin?
@@ -317,6 +320,17 @@ public class GoodPhonePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func dismissTools(_ call: CAPPluginCall) {
         dismiss("tools", call: call)
+    }
+
+    @objc func getPrewarmedCrime(_ call: CAPPluginCall) {
+        let url = GoodSetupPrewarm.cacheFile
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["stats"] != nil || object["states"] != nil else {
+            call.resolve([:])
+            return
+        }
+        call.resolve(["data": object])
     }
 
     @objc func presentMessenger(_ call: CAPPluginCall) {
@@ -632,6 +646,22 @@ public class GoodPhonePlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve()
     }
 
+    @objc func updateMapsWebcams(_ call: CAPPluginCall) {
+        let raw = call.getObject("data") ?? [:]
+        DispatchQueue.main.async {
+            GoodMapsStore.shared.applyWebcams(raw)
+            call.resolve()
+        }
+    }
+
+    @objc func updateMapsAircraft(_ call: CAPPluginCall) {
+        let raw = call.getObject("data") ?? [:]
+        DispatchQueue.main.async {
+            GoodMapsStore.shared.applyAircraft(raw)
+            call.resolve()
+        }
+    }
+
     @objc func dismissMaps(_ call: CAPPluginCall) { dismiss("maps", call: call) }
 
     @objc func presentForensics(_ call: CAPPluginCall) {
@@ -861,10 +891,40 @@ struct GoodGasSummary: Equatable {
     }
 }
 
+struct GoodThreatHighlight: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let summary: String
+    let source: String
+    let url: String
+    let riskScore: Double
+    let place: String
+    let why: String
+
+    static func parse(_ raw: [Any]?) -> [GoodThreatHighlight] {
+        (raw as? [[String: Any]] ?? []).enumerated().compactMap { index, dict in
+            let title = gpString(dict["title"])
+            guard !title.isEmpty else { return nil }
+            return GoodThreatHighlight(
+                id: gpString(dict["id"]).isEmpty ? "highlight-\(index)" : gpString(dict["id"]),
+                title: title,
+                summary: gpString(dict["summary"]),
+                source: gpString(dict["source"]),
+                url: gpString(dict["url"]).isEmpty ? gpString(dict["link"]) : gpString(dict["url"]),
+                riskScore: gpDouble(dict["risk_score"]) ?? 0,
+                place: gpString(dict["place"]),
+                why: gpString(dict["why"])
+            )
+        }
+    }
+}
+
 struct GoodHomeData: Equatable {
     let threatLevel: String
     let threatNarrative: String
     let threatMeta: String
+    let threatHighlights: [GoodThreatHighlight]
+    let threatMethod: String
     let webSources: [GoodWebSource]
     let doomsdayClock: GoodDoomsdayClock?
     let economy: GoodEconomy?
@@ -882,6 +942,8 @@ struct GoodHomeData: Equatable {
         threatLevel: "",
         threatNarrative: "",
         threatMeta: "",
+        threatHighlights: [],
+        threatMethod: "",
         webSources: [],
         doomsdayClock: nil,
         economy: nil,
@@ -910,6 +972,8 @@ struct GoodHomeData: Equatable {
             threatLevel: gpString(threat["level"]),
             threatNarrative: gpString(threat["narrative"]),
             threatMeta: parts.joined(separator: " · "),
+            threatHighlights: GoodThreatHighlight.parse(threat["highlights"] as? [Any] ?? []),
+            threatMethod: gpString(threat["method"]),
             webSources: GoodWebSource.parse(threat["webSources"] as? [Any] ?? []),
             doomsdayClock: GoodDoomsdayClock.parse(raw["doomsdayClock"] as? [String: Any]),
             economy: GoodEconomy.parse(raw["economy"] as? [String: Any]),
@@ -1032,23 +1096,27 @@ struct GoodPerson: Identifiable, Equatable {
     var presence: String = "offline"
     var tagline: String = ""
     var bio: String = ""
+    var photoURL: String = ""
 
     var payload: [String: Any] {
-        ["uid": id, "displayName": displayName, "emoji": emoji, "handle": handle]
+        ["uid": id, "displayName": displayName, "emoji": emoji, "handle": handle, "photoURL": photoURL]
     }
 
     static func parse(_ dict: [String: Any]) -> GoodPerson? {
         let uid = gpString(dict["uid"]).isEmpty ? gpString(dict["id"]) : gpString(dict["uid"])
         guard !uid.isEmpty else { return nil }
-        let name = gpString(dict["displayName"]).isEmpty ? "Anonymous" : gpString(dict["displayName"])
+        let handle = gpString(dict["handle"])
+        let rawName = gpString(dict["displayName"])
+        let name = rawName.isEmpty || rawName.lowercased() == "anonymous" ? (handle.isEmpty ? "Member" : handle) : rawName
         return GoodPerson(
             id: uid,
             displayName: name,
             emoji: gpString(dict["emoji"]).isEmpty ? "◈" : gpString(dict["emoji"]),
-            handle: gpString(dict["handle"]),
+            handle: handle,
             presence: gpString(dict["presence"]).isEmpty ? "offline" : gpString(dict["presence"]),
             tagline: gpString(dict["bulletinTagline"]).isEmpty ? gpString(dict["tagline"]) : gpString(dict["bulletinTagline"]),
-            bio: gpString(dict["bio"])
+            bio: gpString(dict["bio"]),
+            photoURL: gpString(dict["photoURL"])
         )
     }
 }
@@ -1073,6 +1141,8 @@ struct GoodConversation: Identifiable, Equatable {
     let readAtMs: [String: Double]
     let createdBy: String
     let joined: Bool
+    let archived: Bool
+    let disappearMs: Double
 
     var isGroup: Bool { kind == "group" }
     var isRoom: Bool { kind == "room" }
@@ -1088,12 +1158,24 @@ struct GoodConversation: Identifiable, Equatable {
             let others: [GoodPerson] = (memberRows.keys.sorted()).compactMap { uid in
                 guard uid != myUid else { return nil }
                 let row = memberRows[uid] as? [String: Any] ?? [:]
-                let person = GoodPerson.parse(["uid": uid, "displayName": row["displayName"], "emoji": row["emoji"], "handle": row["handle"]])
+                // Pass unwrapped strings: an Any? inside [String: Any] fails the
+                // string cast and turned every member into Anonymous.
+                let person = GoodPerson.parse([
+                    "uid": uid,
+                    "displayName": gpString(row["displayName"]),
+                    "emoji": gpString(row["emoji"]),
+                    "handle": gpString(row["handle"]),
+                    "presence": gpString(row["presence"]),
+                    "bulletinTagline": gpString(row["bulletinTagline"]),
+                    "bio": gpString(row["bio"]),
+                    "photoURL": gpString(row["photoURL"]),
+                ])
                 return person
             }
             let firstOther = others.first
             let name = gpString(dict["name"])
-            let dmName = firstOther?.displayName ?? "Anonymous"
+            let dmHandleFallback = firstOther?.handle ?? ""
+            let dmName = firstOther?.displayName ?? (dmHandleFallback.isEmpty ? "Member" : dmHandleFallback)
             let kind = kindRaw.isEmpty ? "dm" : kindRaw
             let requestMap = dict["requests"] as? [String: Any] ?? [:]
             let readMap = dict["readAtMs"] as? [String: Any] ?? [:]
@@ -1126,7 +1208,9 @@ struct GoodConversation: Identifiable, Equatable {
                 lastSender: gpString(dict["lastSender"]),
                 readAtMs: readAt,
                 createdBy: gpString(dict["createdBy"]),
-                joined: gpBool(dict["joined"]) || (!gpBool(dict["public"]) && gpString(dict["visibility"]) != "public")
+                joined: gpBool(dict["joined"]) || (!gpBool(dict["public"]) && gpString(dict["visibility"]) != "public"),
+                archived: gpBool(dict["archived"]),
+                disappearMs: gpDouble(dict["disappearMs"]) ?? 0
             )
         }
     }

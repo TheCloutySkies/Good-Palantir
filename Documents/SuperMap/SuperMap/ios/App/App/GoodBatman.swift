@@ -901,11 +901,12 @@ private struct BatmanLinkEditorView: View {
                                 } label: {
                                     Text(entry.label)
                                         .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(type == entry.id ? .white : GoodStyle.ink)
+                                        .foregroundStyle(type == entry.id ? GoodStyle.blue : GoodStyle.ink)
                                         .padding(.horizontal, 12)
                                         .frame(minHeight: 38)
-                                        .background(type == entry.id ? GoodStyle.blue : GoodStyle.card2)
-                                        .clipShape(Capsule())
+                                        .background(GoodStyle.card2)
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(type == entry.id ? GoodStyle.blue : GoodStyle.line, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1155,11 +1156,12 @@ private struct BatmanAddEvidenceView: View {
                     } label: {
                         Text(entry.title)
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(focus == entry ? .white : GoodStyle.ink)
+                            .foregroundStyle(focus == entry ? GoodStyle.blue : GoodStyle.ink)
                             .padding(.horizontal, 12)
                             .frame(minHeight: 36)
-                            .background(focus == entry ? GoodStyle.blue : GoodStyle.card2)
-                            .clipShape(Capsule())
+                            .background(GoodStyle.card2)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(focus == entry ? GoodStyle.blue : GoodStyle.line, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }

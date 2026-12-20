@@ -208,12 +208,12 @@ struct ThielBotRoot: View {
                         Text(engine.includeWeb ? "Web search on" : "Web search off")
                             .font(.system(size: 12, weight: .semibold))
                     }
-                    .foregroundStyle(engine.includeWeb ? Color.white : GoodStyle.dim)
+                    .foregroundStyle(engine.includeWeb ? GoodStyle.blue : GoodStyle.dim)
                     .padding(.horizontal, 10)
                     .frame(minHeight: 28)
-                    .background(engine.includeWeb ? GoodStyle.blue : GoodStyle.card2)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(engine.includeWeb ? Color.clear : GoodStyle.line, lineWidth: 1))
+                    .background(GoodStyle.card2)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(engine.includeWeb ? GoodStyle.blue : GoodStyle.line, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(engine.includeWeb ? "Turn web search off for this question" : "Turn web search on for this question")

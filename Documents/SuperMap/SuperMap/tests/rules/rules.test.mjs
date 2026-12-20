@@ -347,3 +347,180 @@ test('the directory needs a sign-in', async () => {
   const db = dbFor('anyone')
   await assertFails(getDocs(query(collection(db, 'users'), limit(10))))
 })
+
+test('a social profile saves its own fields with limits', async () => {
+  const db = dbFor('owner')
+  await assertSucceeds(setDoc(doc(db, 'users/owner-uid'), {
+    uid: 'owner-uid',
+    mood: 'listening to rain',
+    headline: 'map nerd',
+    aboutMe: 'I read feeds for fun.',
+    interests: 'maps, radio',
+    music: 'synth',
+    profileTheme: 'matrix',
+    topFriends: ['b-uid'],
+    profileViews: 0,
+    lastActiveMs: Date.now(),
+  }, { merge: true }))
+  await assertFails(setDoc(doc(db, 'users/owner-uid'), {
+    uid: 'owner-uid',
+    aboutMe: 'x'.repeat(2001),
+  }, { merge: true }))
+  await assertFails(setDoc(doc(db, 'users/owner-uid'), {
+    uid: 'owner-uid',
+    profileTheme: 'neon-hack',
+  }, { merge: true }))
+  await assertFails(setDoc(doc(db, 'users/owner-uid'), {
+    uid: 'owner-uid',
+    topFriends: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'],
+  }, { merge: true }))
+})
+
+test('a profile view increments by one, once per write', async () => {
+  await env.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'users/owner-uid'), {
+      uid: 'owner-uid',
+      displayName: 'Victim',
+      profileViews: 4,
+    }, { merge: true })
+  })
+  await assertSucceeds(updateDoc(doc(dbFor('attacker'), 'users/owner-uid'), { profileViews: increment(1) }))
+  await assertFails(updateDoc(doc(dbFor('attacker'), 'users/owner-uid'), { profileViews: 99 }))
+  await assertSucceeds(updateDoc(doc(dbFor('guest'), 'users/owner-uid'), { profileViews: increment(1) }))
+  await assertSucceeds(setDoc(doc(dbFor('owner'), 'users/owner-uid'), {
+    uid: 'owner-uid',
+    profileViews: 0,
+  }, { merge: true }))
+})
+
+test('a real account posts bulletins and comments; guests cannot', async () => {
+  const bulletin = {
+    id: 'b-1',
+    authorUid: 'attacker-uid',
+    authorName: 'Attacker',
+    authorEmoji: '◈',
+    title: 'Hello',
+    body: 'A bulletin from a real account.',
+    createdAtMs: Date.now(),
+  }
+  await assertSucceeds(setDoc(doc(dbFor('attacker'), 'bulletins/b-1'), bulletin))
+  await assertFails(setDoc(doc(dbFor('guest'), 'bulletins/b-guest'), {
+    ...bulletin,
+    id: 'b-guest',
+    authorUid: 'guest-uid',
+  }))
+  await assertFails(setDoc(doc(dbFor('owner'), 'bulletins/b-fake'), {
+    ...bulletin,
+    id: 'b-fake',
+    authorUid: 'attacker-uid',
+  }))
+  await assertFails(deleteDoc(doc(dbFor('owner'), 'bulletins/b-1')))
+  await assertSucceeds(setDoc(doc(dbFor('memberB'), 'bulletins/b-1/comments/c-1'), {
+    id: 'c-1',
+    bulletinId: 'b-1',
+    authorUid: 'b-uid',
+    authorName: 'B',
+    body: 'Nice post.',
+    createdAtMs: Date.now(),
+  }))
+  await assertFails(setDoc(doc(dbFor('guest'), 'bulletins/b-1/comments/c-2'), {
+    id: 'c-2',
+    bulletinId: 'b-1',
+    authorUid: 'guest-uid',
+    body: 'Guest comment.',
+  }))
+  await assertFails(deleteDoc(doc(dbFor('owner'), 'bulletins/b-1/comments/c-1')))
+  await assertSucceeds(deleteDoc(doc(dbFor('memberB'), 'bulletins/b-1/comments/c-1')))
+  await assertSucceeds(deleteDoc(doc(dbFor('attacker'), 'bulletins/b-1')))
+})
+
+test('albums and photos belong to their owners', async () => {
+  await assertSucceeds(setDoc(doc(dbFor('owner'), 'albums/a-1'), {
+    id: 'a-1',
+    ownerUid: 'owner-uid',
+    title: 'Summer',
+    createdAtMs: Date.now(),
+  }))
+  await assertFails(setDoc(doc(dbFor('attacker'), 'albums/a-fake'), {
+    id: 'a-fake',
+    ownerUid: 'owner-uid',
+    title: 'Not mine',
+  }))
+  await assertSucceeds(setDoc(doc(dbFor('owner'), 'albums/a-1/photos/p-1'), {
+    id: 'p-1',
+    albumId: 'a-1',
+    ownerUid: 'owner-uid',
+    url: 'https://example.com/photo.jpg',
+  }))
+  await assertFails(setDoc(doc(dbFor('attacker'), 'albums/a-1/photos/p-2'), {
+    id: 'p-2',
+    albumId: 'a-1',
+    ownerUid: 'owner-uid',
+    url: 'https://example.com/fake.jpg',
+  }))
+  await assertFails(deleteDoc(doc(dbFor('attacker'), 'albums/a-1/photos/p-1')))
+  await assertSucceeds(deleteDoc(doc(dbFor('owner'), 'albums/a-1/photos/p-1')))
+  await assertFails(deleteDoc(doc(dbFor('attacker'), 'albums/a-1')))
+  await assertSucceeds(deleteDoc(doc(dbFor('owner'), 'albums/a-1')))
+})
+
+test('activity is written as its actor and never edited', async () => {
+  await assertSucceeds(setDoc(doc(dbFor('attacker'), 'activity/act-1'), {
+    id: 'act-1',
+    actorUid: 'attacker-uid',
+    actorName: 'Attacker',
+    type: 'bulletin',
+    text: 'posted a bulletin',
+    createdAtMs: Date.now(),
+  }))
+  await assertFails(setDoc(doc(dbFor('guest'), 'activity/act-guest'), {
+    id: 'act-guest',
+    actorUid: 'guest-uid',
+    type: 'bulletin',
+    text: 'posted as a guest',
+  }))
+  await assertFails(setDoc(doc(dbFor('attacker'), 'activity/act-2'), {
+    id: 'act-2',
+    actorUid: 'owner-uid',
+    type: 'bulletin',
+    text: 'forged actor',
+  }))
+  await assertFails(updateDoc(doc(dbFor('attacker'), 'activity/act-1'), { text: 'edited' }))
+})
+
+test('profile comments belong to their author and the profile owner', async () => {
+  await assertSucceeds(setDoc(doc(dbFor('attacker'), 'users/owner-uid/comments/c-1'), {
+    id: 'c-1',
+    authorUid: 'attacker-uid',
+    authorName: 'Attacker',
+    body: 'Hello there.',
+    createdAtMs: Date.now(),
+  }))
+  await assertFails(setDoc(doc(dbFor('guest'), 'users/owner-uid/comments/c-guest'), {
+    id: 'c-guest',
+    authorUid: 'guest-uid',
+    body: 'Guest comment.',
+  }))
+  await assertFails(deleteDoc(doc(dbFor('memberB'), 'users/owner-uid/comments/c-1')))
+  await assertSucceeds(deleteDoc(doc(dbFor('owner'), 'users/owner-uid/comments/c-1')))
+})
+
+test('a group member joins and leaves alone, and a guest cannot join', async () => {
+  const db = dbFor('attacker')
+  await assertSucceeds(updateDoc(doc(db, 'boards/owner-board'), {
+    memberUids: ['attacker-uid'],
+    memberCount: 1,
+  }))
+  await assertSucceeds(updateDoc(doc(db, 'boards/owner-board'), {
+    memberUids: [],
+    memberCount: 0,
+  }))
+  await assertFails(updateDoc(doc(db, 'boards/owner-board'), {
+    memberUids: ['b-uid'],
+    memberCount: 5,
+  }))
+  await assertFails(updateDoc(doc(dbFor('guest'), 'boards/owner-board'), {
+    memberUids: ['guest-uid'],
+    memberCount: 1,
+  }))
+})

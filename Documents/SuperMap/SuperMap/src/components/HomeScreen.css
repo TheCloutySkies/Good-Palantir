@@ -405,6 +405,72 @@
   font-style: italic;
 }
 
+.home-screen-threat-highlights {
+  margin: 0.75rem 0 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--y2k-border, rgba(255, 255, 255, 0.12));
+}
+
+.home-screen-threat-highlight-list {
+  list-style: none;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.home-screen-threat-highlight {
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--y2k-border, rgba(255, 255, 255, 0.14));
+  border-radius: 4px;
+  background: transparent;
+}
+
+.home-screen-threat-highlight-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.home-screen-threat-highlight-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--y2k-text);
+  text-decoration: none;
+  line-height: 1.35;
+}
+
+.home-screen-threat-highlight-title:hover {
+  text-decoration: underline;
+}
+
+.home-screen-threat-risk {
+  flex: none;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 0.15rem 0.35rem;
+  border: 1px solid rgba(239, 83, 80, 0.55);
+  border-radius: 4px;
+  color: #ef5350;
+}
+
+.home-screen-threat-highlight-summary {
+  margin: 0.35rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--y2k-text);
+}
+
+.home-screen-threat-highlight-why {
+  margin: 0.35rem 0 0;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--y2k-text-muted);
+}
+
 /* Section + list of cards (Y2K list style) */
 .home-screen-section {
   margin: 0;

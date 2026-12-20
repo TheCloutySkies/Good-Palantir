@@ -32,13 +32,19 @@ function emptyPack() {
   }
 }
 
+let packCache = { mtimeMs: 0, pack: null }
+
 function readPack() {
   ensureDirs()
   if (!fs.existsSync(PACK_FILE)) return emptyPack()
   try {
-    return JSON.parse(fs.readFileSync(PACK_FILE, 'utf8'))
+    const stat = fs.statSync(PACK_FILE)
+    if (packCache.pack && packCache.mtimeMs === stat.mtimeMs) return packCache.pack
+    const pack = JSON.parse(fs.readFileSync(PACK_FILE, 'utf8'))
+    packCache = { mtimeMs: stat.mtimeMs, pack }
+    return pack
   } catch {
-    return emptyPack()
+    return packCache.pack || emptyPack()
   }
 }
 

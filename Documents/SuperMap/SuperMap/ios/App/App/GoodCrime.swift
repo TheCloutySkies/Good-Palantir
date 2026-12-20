@@ -831,8 +831,8 @@ struct GoodCrimeRoot: View {
                                         }
                                         GeometryReader { proxy in
                                             ZStack(alignment: .leading) {
-                                                Capsule().fill(GoodStyle.card2)
-                                                Capsule().fill(GoodStyle.blue).frame(width: max(4, proxy.size.width * CGFloat(min(max(type.rate / maxRate, 0), 1))))
+                                                RoundedRectangle(cornerRadius: 4, style: .continuous).fill(GoodStyle.card2)
+                                                RoundedRectangle(cornerRadius: 4, style: .continuous).fill(GoodStyle.blue).frame(width: max(4, proxy.size.width * CGFloat(min(max(type.rate / maxRate, 0), 1))))
                                             }
                                         }
                                         .frame(height: 6)
@@ -1063,8 +1063,8 @@ struct GoodCrimeRoot: View {
             }
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(GoodStyle.card2)
-                    Capsule().fill(tint).frame(width: max(4, proxy.size.width * CGFloat(min(max(count / max(maxValue, 1), 0), 1))))
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(GoodStyle.card2)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tint).frame(width: max(4, proxy.size.width * CGFloat(min(max(count / max(maxValue, 1), 0), 1))))
                 }
             }
             .frame(height: 6)
@@ -1560,8 +1560,8 @@ private struct OffendersMap: View {
                             .padding(.horizontal, 5)
                             .frame(minWidth: 22, minHeight: 22)
                             .background(GoodStyle.amber.opacity(0.85))
-                            .clipShape(Capsule())
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.6), lineWidth: 1))
+                            .clipShape(Circle())
+                            .overlay(Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(metro.metro), \(metro.count) record\(metro.count == 1 ? "" : "s")")

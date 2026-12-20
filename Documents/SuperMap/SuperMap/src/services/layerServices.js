@@ -880,6 +880,24 @@ export async function fetchFlockCameras(_bbox) {
   }
 }
 
+let bundledWebcamCatalog = null
+let bundledWebcamAt = 0
+
+async function loadBundledWebcamCatalog() {
+  if (bundledWebcamCatalog && Date.now() - bundledWebcamAt < 10 * 60 * 1000) return bundledWebcamCatalog
+  try {
+    const res = await fetch(`${import.meta.env?.BASE_URL || '/'}webcams.json`)
+    if (!res.ok) return null
+    const data = await res.json()
+    if (data?.type === 'FeatureCollection' && Array.isArray(data.features) && data.features.length) {
+      bundledWebcamCatalog = data
+      bundledWebcamAt = Date.now()
+      return data
+    }
+  } catch (_) { /* bundle missing */ }
+  return null
+}
+
 /**
  * Live webcams for current map viewport (lazy bbox fetch via /api/webcams).
  * Aggregates free public traffic cams (Caltrans, NYC DOT) + optional Windy.
@@ -899,7 +917,16 @@ export async function fetchWindyWebcams(bbox, opts = {}) {
     maxLon: String(east),
     limit: String(limit),
   })
-  // Published webcam snapshot first, clipped to this view.
+  // Bundled webcam snapshot first (instant, offline); files stay tight.
+  const bundled = await loadBundledWebcamCatalog()
+  if (bundled) {
+    const clipped = clipCollection(bundled, [west, south, east, north])
+    if (clipped?.features?.length) {
+      const features = clipped.features.slice(0, limit)
+      return { ...bundled, features, empty: false }
+    }
+  }
+  // Published webcam snapshot next, clipped to this view.
   const snap = await collectionSnapshot('webcams', [west, south, east, north]).catch(() => null)
   if (snap?.features?.length) {
     const features = snap.features.slice(0, limit)

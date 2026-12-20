@@ -5,6 +5,8 @@ const { askCrime, buildContext } = require('../services/crimeAsk')
 const thielbot = require('../services/thielbot')
 
 const router = express.Router()
+const apiResultCache = require('../services/apiResultCache')
+const { singleFlight } = require('../services/singleFlight')
 
 function handle(res, fn) {
   try {
@@ -21,6 +23,36 @@ function handle(res, fn) {
     return res.status(500).json({ error: err.message || 'Crime data error' })
   }
 }
+
+/** One compact payload with every crime figure and state shape the app needs. */
+router.get('/bootstrap', async (_req, res) => {
+  const key = 'crime-bootstrap'
+  const fresh = apiResultCache.getFresh('crime', key)
+  if (fresh?.value) {
+    res.set('Cache-Control', 'public, max-age=1800, stale-while-revalidate=86400')
+    res.set('X-Crime-Cache', 'HIT')
+    return res.json(fresh.value)
+  }
+  const stale = apiResultCache.getStale('crime', key, apiResultCache.TTL.WEEKLY)
+  if (stale?.value) {
+    singleFlight('crime-bootstrap', () => crimeData.getBootstrap())
+      .then((value) => { if (value) apiResultCache.set('crime', key, value, apiResultCache.TTL.DAILY) })
+      .catch(() => {})
+    res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=86400')
+    res.set('X-Crime-Cache', 'STALE')
+    return res.json(stale.value)
+  }
+  try {
+    const value = await singleFlight('crime-bootstrap', () => crimeData.getBootstrap())
+    apiResultCache.set('crime', key, value, apiResultCache.TTL.DAILY)
+    res.set('Cache-Control', 'public, max-age=1800, stale-while-revalidate=86400')
+    res.set('X-Crime-Cache', 'MISS')
+    return res.json(value)
+  } catch (err) {
+    console.error('[API /crime/bootstrap]', err.message)
+    return handle(res, () => crimeData.getBootstrap())
+  }
+})
 
 router.get('/stats', (_req, res) => handle(res, () => crimeData.getStats()))
 

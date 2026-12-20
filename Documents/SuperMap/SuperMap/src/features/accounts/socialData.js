@@ -1,4 +1,5 @@
 import {
+  arrayRemove,
   arrayUnion,
   collection,
   deleteDoc,
@@ -31,7 +32,7 @@ function uid() {
 
 function emptyStore() {
   return {
-    boards: STARTER_BOARDS.map((board) => ({ ...board, threadCount: 0, createdAtMs: 0, createdBy: 'starter' })),
+    boards: STARTER_BOARDS.map((board) => ({ ...board, threadCount: 0, memberUids: [], memberCount: 0, createdAtMs: 0, createdBy: 'starter' })),
     threads: [],
     posts: [],
     profilePosts: [],
@@ -260,7 +261,7 @@ export async function ensureStarterBoards() {
   let changed = false
   for (const board of STARTER_BOARDS) {
     if (!ids.has(board.id)) {
-      store.boards.push({ ...board, threadCount: 0, createdAtMs: 0, createdBy: 'starter' })
+      store.boards.push({ ...board, threadCount: 0, memberUids: [], memberCount: 0, createdAtMs: 0, createdBy: 'starter' })
       changed = true
     }
   }
@@ -363,6 +364,8 @@ export async function createBoard({ name, description, emoji, author }) {
     emoji: emoji || '▤',
     createdBy: author.uid,
     threadCount: 0,
+    memberUids: [author.uid],
+    memberCount: 1,
     createdAtMs: Date.now(),
   }
   if (!board.name) return { ok: false, error: 'Name the group.' }
@@ -509,6 +512,68 @@ export async function setThreadSticky(thread, sticky) {
     return
   }
   await updateDoc(doc(firestore, 'threads', thread.id), { sticky: Boolean(sticky) })
+}
+
+export async function joinBoard(boardId, user) {
+  const guest = guestRefusal(user)
+  if (guest) return { ok: false, error: guest }
+  if (!boardId) return { ok: false, error: 'Pick a group first.' }
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    store.boards = store.boards.map((board) => {
+      if (board.id !== boardId) return board
+      const members = Array.isArray(board.memberUids) ? board.memberUids : []
+      if (members.includes(user.uid)) return board
+      return { ...board, memberUids: [...members, user.uid], memberCount: members.length + 1 }
+    })
+    writeStore(store)
+    return { ok: true }
+  }
+  try {
+    const snap = await getDoc(doc(firestore, 'boards', boardId))
+    const current = snap.exists() ? snap.data() : {}
+    const members = Array.isArray(current.memberUids) ? current.memberUids : []
+    if (members.includes(user.uid)) return { ok: true }
+    await updateDoc(doc(firestore, 'boards', boardId), {
+      memberUids: arrayUnion(user.uid),
+      memberCount: increment(1),
+    })
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: error.message || 'Could not join the group.' }
+  }
+}
+
+export async function leaveBoard(boardId, user) {
+  const guest = guestRefusal(user)
+  if (guest) return { ok: false, error: guest }
+  if (!boardId || !user?.uid) return { ok: false, error: 'Pick a group first.' }
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    store.boards = store.boards.map((board) => {
+      if (board.id !== boardId) return board
+      const members = Array.isArray(board.memberUids) ? board.memberUids : []
+      const next = members.filter((id) => id !== user.uid)
+      return { ...board, memberUids: next, memberCount: Math.max(0, next.length) }
+    })
+    writeStore(store)
+    return { ok: true }
+  }
+  try {
+    const snap = await getDoc(doc(firestore, 'boards', boardId))
+    const current = snap.exists() ? snap.data() : {}
+    const members = Array.isArray(current.memberUids) ? current.memberUids : []
+    if (!members.includes(user.uid)) return { ok: true }
+    await updateDoc(doc(firestore, 'boards', boardId), {
+      memberUids: arrayRemove(user.uid),
+      memberCount: increment(-1),
+    })
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: error.message || 'Could not leave the group.' }
+  }
 }
 
 export function subscribeProfilePosts(ownerUid, cb) {
@@ -1136,6 +1201,7 @@ export async function sendConversationMessage({
       kind: uploadKind,
       name: attachment.name || (photo ? 'Photo.jpg' : ''),
       durationMs: Number(voice?.durationMs) || 0,
+      uploaderUid: from.uid,
     })
     if (!uploaded.ok) return uploaded
     media = uploaded.media

@@ -651,10 +651,27 @@ async function getCameras(query = {}) {
   }
 }
 
+/** Warm every free camera catalog at boot so the first map view is instant. */
+async function warmWebcams() {
+  const districts = CALTRANS_DISTRICTS.map((d) => d.id)
+  const settled = await Promise.allSettled([
+    Promise.all(districts.map((id) => loadCaltransDistrictCached(id))),
+    loadNycCatalog(),
+    loadTflCatalog(),
+  ])
+  let count = 0
+  for (const result of settled) {
+    if (result.status !== 'fulfilled') continue
+    count += Array.isArray(result.value) ? result.value.length : 0
+  }
+  return { catalogs: settled.filter((row) => row.status === 'fulfilled').length, cameras: count }
+}
+
 module.exports = {
   getCameras,
   getWebcamsByBbox,
   getFreeWebcamCatalog,
+  warmWebcams,
   TFL_JAMCAMS_URL,
   windyConfigured,
   windyKey,

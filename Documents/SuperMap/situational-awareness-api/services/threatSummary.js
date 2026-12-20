@@ -7,6 +7,7 @@
 
 const { getEventsWithAnyTagInTimeRange, getEvents, getEventTagNames } = require('../database')
 const { callThreatModel } = require('./llmClient')
+const { pickHeadlinePlace } = require('./headlinePlaces')
 const { readRiskScore, riskLabel, clampScore } = require('./riskScoring')
 const { sheetSummary } = require('./scoreLedger')
 const doomsdayClock = require('./doomsdayClock')
@@ -150,17 +151,19 @@ function aggregateThreatFromScores(articles) {
   if (!articles.length) {
     return { threat_level: 'LOW', threat_score: 1, average_score: 1, high_risk_count: 0, scored_items: 0 }
   }
-  const scores = articles.map((a) => a.risk_score || 1)
+  const scores = articles.map((a) => Number(a.risk_score) || 1)
   const highCount = scores.filter((s) => s >= 4).length
   const elevCount = scores.filter((s) => s >= 3).length
   const max = Math.max(...scores)
   const avg = scores.reduce((a, b) => a + b, 0) / scores.length
 
-  let threat_score = clampScore(Math.round(avg))
-  if (highCount >= 3 || max >= 5) threat_score = Math.max(threat_score, 5)
-  else if (highCount >= 1) threat_score = Math.max(threat_score, 4)
-  else if (elevCount >= 3) threat_score = Math.max(threat_score, 3)
-  else if (elevCount >= 1) threat_score = Math.max(threat_score, 2)
+  // A single high-risk item among dozens is elevated, not HIGH. The level
+  // rises with the weight of high-risk evidence, not just one outlier.
+  let threat_score = 1
+  if (avg >= 1.8) threat_score = 2
+  if (highCount >= 1 || elevCount >= 3 || avg >= 2.4) threat_score = 3
+  if (highCount >= 3 || avg >= 3.5 || (highCount >= 2 && max >= 5)) threat_score = 4
+  if (highCount >= 5 || (max >= 5 && highCount >= 3) || avg >= 4.2) threat_score = 5
 
   return {
     threat_level: publicThreatLevel(threat_score),
@@ -171,7 +174,7 @@ function aggregateThreatFromScores(articles) {
   }
 }
 
-const LEVEL_WORDS = { 1: 'LOW', 3: 'ELEVATED', 4: 'HIGH', 5: 'CRITICAL' }
+const LEVEL_WORDS = { 1: 'LOW', 2: 'LOW', 3: 'ELEVATED', 4: 'HIGH', 5: 'CRITICAL' }
 
 function publicThreatLevel(score) {
   return LEVEL_WORDS[clampScore(score)] || ''
@@ -235,38 +238,208 @@ function parseThreatResponse(text) {
 /**
  * Fallback: generate a simple summary from high-risk titles first.
  */
+const DIGEST_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'after', 'before', 'about',
+  'their', 'there', 'have', 'has', 'had', 'will', 'would', 'could', 'should', 'been', 'being',
+  'they', 'them', 'then', 'than', 'when', 'where', 'what', 'which', 'who', 'why', 'how', 'all',
+  'more', 'most', 'some', 'such', 'only', 'also', 'just', 'new', 'news', 'says', 'said', 'say',
+  'update', 'report', 'reports', 'reported', 'live', 'today', 'amid', 'over', 'under', 'between',
+  'against', 'without', 'within', 'while', 'still', 'more', 'very', 'much', 'many', 'one', 'two',
+  'first', 'last', 'year', 'years', 'day', 'days', 'week', 'month', 'time', 'now', 'here',
+])
+
+function cleanText(value, max = 260) {
+  return String(value == null ? '' : value)
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, ' ')
+    .replace(/[\u200d\u20e3]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+}
+
+function wordsOf(text) {
+  return cleanText(text, 600)
+    .toLowerCase()
+    .replace(/[^a-z0-9\s'-]/g, ' ')
+    .split(/\s+/)
+    .map((word) => word.replace(/^[-']+|[-']+$/g, ''))
+    .filter((word) => word.length >= 3 && !/^\d+$/.test(word) && !DIGEST_STOPWORDS.has(word))
+}
+
+function trimSummaryForTitle(rawTitle, rawSummary, title) {
+  const raw = String(rawSummary || '').trim()
+  if (!raw) return ''
+  const lower = raw.toLowerCase()
+  const fullTitle = String(rawTitle || '').trim()
+  const shortTitle = String(title || '').trim()
+  if (lower === fullTitle.toLowerCase() || lower === shortTitle.toLowerCase()) return ''
+  if (fullTitle && lower.startsWith(fullTitle.toLowerCase())) {
+    return raw.slice(fullTitle.length).replace(/^[\s:.,;–—-]+/, '').trim()
+  }
+  if (shortTitle && lower.startsWith(shortTitle.toLowerCase())) {
+    return raw.slice(shortTitle.length).replace(/^[\s:.,;–—-]+/, '').trim()
+  }
+  return raw
+}
+
+function buildHighlight(item, index) {
+  const rawTitle = cleanText(item.title, 200)
+  if (!rawTitle) return null
+  const rawSummary = cleanText(item.description || item.summary || item.content || '', 320)
+  const combined = `${rawTitle} ${rawSummary}`
+  let place = ''
+  try {
+    place = pickHeadlinePlace(combined)?.label || ''
+  } catch (_) { place = '' }
+  const score = Number(item.risk_score) || 1
+  const source = String(item.source || '').trim()
+  const url = String(item.link || item.url || item.sourceUrl || '').trim()
+  const title = rawTitle.length > 170 ? `${rawTitle.slice(0, 167)}…` : rawTitle
+  const summary = trimSummaryForTitle(rawTitle, rawSummary, title)
+  const why = [
+    score >= 4 ? `High-risk item (${score}/5)` : `Risk score ${score}/5`,
+    place ? `placed in ${place}` : '',
+    source ? `from ${source}` : '',
+  ].filter(Boolean).join(' · ')
+  return {
+    id: String(item.id || `digest-${index}`),
+    title,
+    summary,
+    source,
+    url,
+    link: url,
+    risk_score: score,
+    place,
+    why,
+  }
+}
+
+/** Rank concrete, distinct developments for the digest and cards. */
+function buildHighlights(articles, max = 5) {
+  const seen = new Set()
+  const ranked = [...articles].sort((a, b) => (Number(b.risk_score) || 1) - (Number(a.risk_score) || 1))
+  const out = []
+  for (const item of ranked) {
+    const highlight = buildHighlight(item, out.length)
+    if (!highlight) continue
+    const fingerprint = highlight.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 64)
+    if (!fingerprint || seen.has(fingerprint)) continue
+    seen.add(fingerprint)
+    out.push(highlight)
+    if (out.length >= max) break
+  }
+  return out
+}
+
 function fallbackSummaryFromTitles(articles) {
   const ranked = prioritizeForPrompt(articles)
   const agg = aggregateThreatFromScores(ranked)
   if (ranked.length === 0) {
     return {
-      summary: 'No threat-tagged articles in the last 24 hours.',
-      narrative: '',
-      bullets: [],
+      summary: 'No scored events landed in the last 24 hours yet. The feeds and the map continue to fill the record.',
+      narrative: 'No scored events landed in the last 24 hours yet. The feeds and the map continue to fill the record.',
+      bullets: ['No recent geopolitical, hazard or conflict events were scored in this window.'],
+      highlights: [],
       threat_level: 'LOW',
       threat_score: 1,
       average_score: 1,
     }
   }
-  const top = ranked[0]
-  const sources = [...new Set(ranked.map((item) => item.source).filter(Boolean))].slice(0, 4)
-  const narrative = [
-    `Across ${agg.scored_items} scored items the average is ${agg.average_score}/5.`,
-    agg.high_risk_count
-      ? `${agg.high_risk_count} of them score 4 or 5, which is what pulls the day up.`
-      : 'Nothing in the pile is a 4 or a 5.',
-    top?.title
-      ? `The strongest thread is “${top.title}”${sources.length ? `, carried by ${sources.join(', ')}` : ''}.`
-      : '',
-  ].filter(Boolean).join(' ')
+  const highlights = buildHighlights(ranked)
+  const placeCounts = new Map()
+  for (const item of highlights) {
+    if (!item.place) continue
+    placeCounts.set(item.place, (placeCounts.get(item.place) || 0) + 1)
+  }
+  const places = [...placeCounts.entries()].sort((a, b) => b[1] - a[1]).map(([place]) => place)
+  const bullets = highlights.slice(0, 4).map((row) => (
+    `${row.title}${row.summary ? ` — ${row.summary.slice(0, 170)}` : ''} (${row.source || 'source'}${row.risk_score >= 4 ? `, risk ${row.risk_score}/5` : ''})`
+  ))
+  const parts = []
+  const lead = highlights[0]
+  if (lead) {
+    parts.push(`${lead.title}${lead.source ? `, reported by ${lead.source}` : ''}, is the strongest development in the current record.${lead.summary ? ` ${lead.summary}` : ''}`)
+  }
+  const second = highlights.find((row) => row.id !== lead?.id && row.title !== lead?.title)
+  if (second) {
+    parts.push(`${second.title}${second.source ? ` (${second.source})` : ''} is the next thread to watch.${second.summary ? ` ${second.summary}` : ''}`)
+  }
+  if (places.length) {
+    parts.push(`High-risk activity is concentrated around ${places.slice(0, 4).join(', ')}${agg.high_risk_count ? `, with ${agg.high_risk_count} item${agg.high_risk_count === 1 ? '' : 's'} scored 4 or 5` : ''}.`)
+  } else if (agg.high_risk_count) {
+    parts.push(`${agg.high_risk_count} item${agg.high_risk_count === 1 ? '' : 's'} scored 4 or 5 above the ${agg.average_score}/5 item average.`)
+  }
+  const narrative = parts.join('\n\n')
   return {
     summary: narrative,
     narrative,
-    bullets: [],
+    bullets,
+    highlights,
     threat_level: agg.threat_level,
     threat_score: agg.threat_score,
     average_score: agg.average_score,
+    high_risk_count: agg.high_risk_count,
+    scored_items: agg.scored_items,
+    sources: [...new Set(highlights.map((row) => row.source).filter(Boolean))],
   }
+}
+
+/** Web searches built from the real headline keywords, with irrelevant hits dropped. */
+async function relevantWebContext(prioritized) {
+  const queries = []
+  const queryTokens = new Map()
+  for (const item of prioritized.slice(0, 5)) {
+    const clean = cleanText(item.title, 180)
+    if (!clean) continue
+    const keywords = wordsOf(clean).filter((word) => word.length >= 4)
+    if (!keywords.length) continue
+    let place = null
+    try {
+      place = pickHeadlinePlace(`${clean} ${cleanText(item.description || '', 160)}`)
+    } catch (_) { place = null }
+    const placeWords = place ? wordsOf(place.label) : []
+    const placeInTitle = place && clean.toLowerCase().includes(String(place.label).toLowerCase())
+    const query = placeInTitle
+      ? `${place.label} ${keywords.filter((word) => !placeWords.includes(word)).slice(0, 3).join(' ')}`
+      : keywords.slice(0, 4).join(' ')
+    const text = query.trim()
+    if (text.length < 8) continue
+    const key = text.toLowerCase()
+    if (queries.some((row) => row.key === key)) continue
+    queries.push({ key, query: text })
+    queryTokens.set(key, new Set([...keywords, ...placeWords]))
+    if (queries.length >= 3) break
+  }
+  if (!queries.length) return { queries: [], results: [] }
+  const settled = await Promise.allSettled(queries.map((row) => web.searchWeb(row.query, { limit: 4, pageLimit: 1 })))
+  const results = []
+  const seen = new Set()
+  for (let i = 0; i < settled.length; i += 1) {
+    const result = settled[i]
+    if (result.status !== 'fulfilled') continue
+    const tokens = queryTokens.get(queries[i].key) || new Set()
+    for (const row of result.value?.results || []) {
+      if (!row?.url || seen.has(row.url)) continue
+      const text = `${row.title || ''} ${row.snippet || scrubTop(row.text)}`.toLowerCase()
+      const rowTokens = new Set(wordsOf(text))
+      let overlap = 0
+      for (const token of tokens) {
+        if (rowTokens.has(token)) overlap += 1
+      }
+      if (overlap < 1) continue
+      seen.add(row.url)
+      results.push(row)
+      if (results.length >= 4) break
+    }
+    if (results.length >= 4) break
+  }
+  return { queries: queries.map((row) => row.query), results }
+}
+
+function scrubTop(value) {
+  return String(value || '').slice(0, 600)
 }
 
 const PROMPT_PREFIX = `You are ThielBot, writing "ThielBot's Threat Summary" for the Good Palantir dashboard. Use the following articles from the last 24 hours.
@@ -421,11 +594,8 @@ async function getThreatSummary() {
     econ = e
   } catch (_) { /* optional */ }
   try {
-    webContext = await web.threatWebSources(
-      prioritized.slice(0, 6).map((a) => a.title),
-      { maxQueries: 3, perQuery: 3 }
-    )
-  } catch (_) { /* web search is optional */ }
+    webContext = await relevantWebContext(prioritized)
+  } catch (_) { webContext = { queries: [], results: [] } }
 
   const extra = []
   if (doom?.secondsToMidnight != null) {
@@ -490,42 +660,55 @@ async function getThreatSummary() {
       threat_level = publicThreatLevel(threat_score)
     }
     if (threat_level === 'GUARDED') threat_level = ''
+    const highlights = buildHighlights(prioritized)
+    const fallbackBullets = highlights.slice(0, 4).map((row) => (
+      `${row.title}${row.summary ? ` — ${row.summary.slice(0, 170)}` : ''} (${row.source || 'source'})`
+    ))
     return {
       summary: parsed.summary,
       narrative: parsed.narrative || '',
-      bullets: parsed.bullets.length ? parsed.bullets : [],
+      bullets: parsed.bullets.length ? parsed.bullets : fallbackBullets,
+      highlights,
       threat_level,
       threat_score,
       average_score: scoreAgg.average_score,
       sources,
       high_risk_count: scoreAgg.high_risk_count,
+      scored_items: scoreAgg.scored_items,
       keyword_tags: keywordTags.slice(0, 20),
       top_risks: prioritized
         .filter((a) => (a.risk_score || 1) >= HIGH_RISK_MIN)
         .slice(0, 5)
         .map((a) => ({ title: a.title, risk_score: a.risk_score, source: a.source })),
       timestamp: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      method: 'model',
       fallback: false,
       ...extraResultFields,
     }
   }
 
   const fallback = fallbackSummaryFromTitles(prioritized)
+  const highlights = fallback.highlights || buildHighlights(prioritized)
   return {
     summary: fallback.summary,
     narrative: fallback.narrative || fallback.summary,
     bullets: fallback.bullets,
+    highlights,
     threat_level: fallback.threat_level,
     threat_score: fallback.threat_score,
     average_score: fallback.average_score ?? scoreAgg.average_score,
-    sources,
-    high_risk_count: scoreAgg.high_risk_count,
+    sources: [...new Set([...(fallback.sources || []), ...sources])].slice(0, 20),
+    high_risk_count: fallback.high_risk_count ?? scoreAgg.high_risk_count,
+    scored_items: scoreAgg.scored_items,
     keyword_tags: keywordTags.slice(0, 20),
     top_risks: prioritized
       .filter((a) => (a.risk_score || 1) >= HIGH_RISK_MIN)
       .slice(0, 5)
       .map((a) => ({ title: a.title, risk_score: a.risk_score, source: a.source })),
     timestamp: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    method: 'digest',
     fallback: true,
     ...extraResultFields,
   }
@@ -537,7 +720,9 @@ module.exports = {
   clusterArticles,
   parseThreatResponse,
   fallbackSummaryFromTitles,
-  prioritizeForPrompt,
+  buildHighlights,
   aggregateThreatFromScores,
+  relevantWebContext,
+  prioritizeForPrompt,
   withRiskScore,
 }

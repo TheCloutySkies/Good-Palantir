@@ -7,7 +7,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { viewFromPath, pathFromView, pathFromMode } from '../lib/appRoutes'
 import { doorTitle } from '../lib/appRegistry'
 import { visibleModes } from '../features/accounts/menuCatalog'
-import { isAndroidNativeApp, isIosNativeApp, isNativeApp } from '../lib/nativePlatform'
+import { isAndroidNativeApp, isNativeApp, usesNativeScreen } from '../lib/nativePlatform'
 import { applyMobileLayout, setMobileTheme, useMobileTheme } from '../lib/mobileTheme'
 import { useKeyboardInset } from '../lib/viewportInset'
 import { useSheetBack } from '../lib/sheetBack'
@@ -114,7 +114,7 @@ export default function MobileApp() {
   // A signed-out Messages tap on the iPhone asks for the native Settings
   // sign-in. The pending Messenger opens when Settings closes.
   useEffect(() => {
-    if (!isIosNativeApp() || !nativeSignIn || user) return
+    if (!usesNativeScreen('settings') || !nativeSignIn || user) return
     if (handledSignIn.current === nativeSignIn) return
     handledSignIn.current = nativeSignIn
     navigate('/settings')
@@ -126,11 +126,10 @@ export default function MobileApp() {
     if (viewId === 'settings') setWorkspaceTab('settings')
   }, [viewId, setWorkspaceTab])
 
-  // The first-run setup and the account sync live in the iPhone native shell,
-  // so the web view follows the look the phone remembers. Android's web shell
-  // keeps its own copy in local storage.
+  // The first-run setup and the account sync live in the native shell, so the
+  // web view follows the look the phone remembers.
   useEffect(() => {
-    if (!isIosNativeApp()) return undefined
+    if (!isNativeApp()) return undefined
     let alive = true
     let handle = null
     const apply = (layout) => {
@@ -251,14 +250,14 @@ export default function MobileApp() {
   }, [viewId])
 
   function screen() {
-    if (isIosNativeApp() && viewId === 'thielbot') return <MobileThielBotNative />
-    if (isIosNativeApp() && viewId === 'handover') return <MobileHandoverNative />
-    if (isIosNativeApp() && viewId === 'search-results') return <MobileSearchNative />
-    if (isIosNativeApp() && tab.id === 'news') return <MobileNewsNative />
-    if (isIosNativeApp() && tab.id === 'maps') return <MobileMapsNative />
-    if (isIosNativeApp() && viewId === 'crime') return <MobileCrimeNative />
-    if (isIosNativeApp() && viewId === 'bulletin') return <MobileBulletinNative />
-    if (isIosNativeApp() && viewId === 'forensics') return <MobileForensicsNative />
+    if (usesNativeScreen('thielbot') && viewId === 'thielbot') return <MobileThielBotNative />
+    if (usesNativeScreen('handover') && viewId === 'handover') return <MobileHandoverNative />
+    if (usesNativeScreen('search') && viewId === 'search-results') return <MobileSearchNative />
+    if (usesNativeScreen('news') && tab.id === 'news') return <MobileNewsNative />
+    if (usesNativeScreen('maps') && tab.id === 'maps') return <MobileMapsNative />
+    if (usesNativeScreen('crime') && viewId === 'crime') return <MobileCrimeNative />
+    if (usesNativeScreen('bulletin') && viewId === 'bulletin') return <MobileBulletinNative />
+    if (usesNativeScreen('forensics') && viewId === 'forensics') return <MobileForensicsNative />
 
     if (viewId === 'search-results') return <MobileSearch />
     if (viewId === 'handover') {
@@ -270,7 +269,7 @@ export default function MobileApp() {
     }
     if (viewId === 'crime') return <MobileCrime />
     if (viewId === 'bulletin') return <MobileBulletin />
-    if (viewId === 'tools') return isIosNativeApp() ? <MobileToolsNative /> : <MobileTools />
+    if (viewId === 'tools') return usesNativeScreen('tools') ? <MobileToolsNative /> : <MobileTools />
     if (viewId === 'forensics') return <div className="mob-bench mob-bench--dark"><ForensicsBench /></div>
     if (viewId === 'news-feeds') return <MobileNews />
     if (viewId === 'recent-videos') {
@@ -296,10 +295,10 @@ export default function MobileApp() {
     }
     if (tab.id === 'maps') return <MobileMaps viewId={viewId} />
     if (tab.id === 'cases') {
-      return isIosNativeApp() ? <MobileBatmanNative view={viewId} /> : <MobileBatman view={viewId} />
+      return usesNativeScreen('batman') ? <MobileBatmanNative view={viewId} /> : <MobileBatman view={viewId} />
     }
-    if (tab.id === 'account') return isIosNativeApp() ? <MobileAccountNative /> : <MobileAccount />
-    if (isIosNativeApp()) return <MobileHomeNative />
+    if (tab.id === 'account') return usesNativeScreen('settings') ? <MobileAccountNative /> : <MobileAccount />
+    if (usesNativeScreen('home')) return <MobileHomeNative />
     return <MobileHome onOpen={(path) => navigate(path)} />
   }
 

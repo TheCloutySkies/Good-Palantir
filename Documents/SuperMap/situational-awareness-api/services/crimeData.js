@@ -482,6 +482,88 @@ function getCityBySlug(slug) {
   return withMeta({ ...city, csv2024: csv || undefined })
 }
 
+let bootstrapCache = null
+let bootstrapAt = 0
+const BOOTSTRAP_TTL_MS = 60 * 60 * 1000
+
+function buildCrimeBootstrap() {
+  const stats = getStats()?.data || null
+  const trends = getNationalTrends()?.data || []
+  const types = getCrimeTypes()?.data || []
+  const states = getStateSummary()?.data || []
+  const homicide = getHomicide()?.data || null
+  const arrests = getArrests()?.data || null
+  const hate = getHateCrime()?.data || []
+  let metroMarkers = []
+  try {
+    const sexOffenders = require('./sexOffenders')
+    const pack = sexOffenders.readPack()
+    metroMarkers = sexOffenders.listPackMetros(pack).map((metro) => ({
+      id: metro.id,
+      metro: metro.name || metro.id,
+      name: metro.name || metro.id,
+      count: metro.count,
+      lat: metro.lat,
+      lon: metro.lon,
+    }))
+  } catch (_) { /* offender pack is optional */ }
+  let polygons = { type: 'FeatureCollection', features: [] }
+  try {
+    const file = loadJson('bootstrap.json')
+    if (file?.polygons) polygons = file.polygons
+  } catch (_) { /* polygons are optional */ }
+  return {
+    generatedAt: new Date().toISOString(),
+    stats,
+    trends,
+    types,
+    states,
+    homicide,
+    arrests,
+    hate,
+    metroMarkers,
+    polygons,
+  }
+}
+
+/** Compact crime payload for the app: one cached file instead of nine calls. */
+function getBootstrap() {
+  const now = Date.now()
+  if (bootstrapCache && now - bootstrapAt < BOOTSTRAP_TTL_MS) return bootstrapCache
+  try {
+    const file = loadJson('bootstrap.json')
+    if (file && (file.stats || file.states)) {
+      // Refresh dynamic fields (offender metro markers) from the live pack.
+      try {
+        const sexOffenders = require('./sexOffenders')
+        const pack = sexOffenders.readPack()
+        file.metroMarkers = sexOffenders.listPackMetros(pack).map((metro) => ({
+          id: metro.id,
+          metro: metro.name || metro.id,
+          name: metro.name || metro.id,
+          count: metro.count,
+          lat: metro.lat,
+          lon: metro.lon,
+        }))
+      } catch (_) { /* keep file copy */ }
+      bootstrapCache = file
+      bootstrapAt = now
+      return file
+    }
+  } catch (_) { /* build live */ }
+  bootstrapCache = buildCrimeBootstrap()
+  bootstrapAt = now
+  return bootstrapCache
+}
+
+function warmBootstrap() {
+  try {
+    return getBootstrap()
+  } catch (_) {
+    return null
+  }
+}
+
 module.exports = {
   ATTRIBUTION,
   DATA_DIR,
@@ -497,5 +579,7 @@ module.exports = {
   getHomicide,
   getHateCrime,
   getCityCsvExtras,
+  getBootstrap,
+  warmBootstrap,
   loadJson,
 }

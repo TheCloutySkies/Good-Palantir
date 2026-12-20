@@ -15,7 +15,7 @@ import DraggableTabs from './DraggableTabs'
 import usePanelLayout from './usePanelLayout'
 import GasPrices from './GasPrices'
 import DataFreshness from '../DataFreshness'
-import { LatestBulletin } from '../../features/bulletin/BulletinBoardView'
+import { LatestBulletin } from '../../features/social/SocialView'
 import ItemMenu from '../../features/accounts/ItemMenu'
 import { useSuperMapAccount } from '../../features/accounts/SuperMapAccounts'
 import { xImageProps } from '../../lib/snapshotClient'
@@ -252,8 +252,29 @@ export default function OperationsHome({
                       </div>
                     ) : null}
                     {threat.narrative ? <p className="op-narrative">{threat.narrative}</p> : threat.summary ? <p className="op-narrative">{threat.summary}</p> : null}
-                    {Array.isArray(threat.bullets) && threat.bullets.length ? (
+                    {Array.isArray(threat.bullets) && threat.bullets.length && !(Array.isArray(threat.highlights) && threat.highlights.length) ? (
                       <ul className="op-bullets">{threat.bullets.slice(0, 5).map((b, i) => <li key={i}>{b}</li>)}</ul>
+                    ) : null}
+                    {Array.isArray(threat.highlights) && threat.highlights.length ? (
+                      <div className="op-highlights">
+                        <p className="op-stat-label">Top developments</p>
+                        <ul className="op-highlight-list">
+                          {threat.highlights.slice(0, 3).map((item, i) => (
+                            <li key={item.id || i} className="op-highlight">
+                              <div className="op-highlight-head">
+                                {item.url ? (
+                                  <a href={item.url} target="_blank" rel="noopener noreferrer" className="op-highlight-title">{item.title}</a>
+                                ) : <span className="op-highlight-title">{item.title}</span>}
+                                {Number(item.risk_score) >= 4 ? (
+                                  <span className="op-highlight-risk op-num">{Number(item.risk_score)}/5</span>
+                                ) : null}
+                              </div>
+                              {item.summary ? <p className="op-highlight-summary">{item.summary}</p> : null}
+                              {item.why ? <p className="op-highlight-why">{item.why}</p> : null}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     ) : null}
                     {Array.isArray(threat.sources) && threat.sources.length ? <p className="op-faint">Sources: {threat.sources.slice(0, 6).join(', ')}</p> : null}
                     {webSources.length ? (
@@ -267,7 +288,7 @@ export default function OperationsHome({
                     ) : null}
                     <div className="op-panel-actions">
                       <button type="button" className="op-btn" onClick={() => refreshHomeNow({ force: true })}>Refresh</button>
-                      <span className="op-faint op-num">Last updated {ago(threat.timestamp)}</span>
+                      <span className="op-faint op-num">Last updated {ago(threat.timestamp)} · {threat.method === 'digest' || threat.fallback ? 'deterministic digest' : 'model summary'}</span>
                     </div>
                   </div>
                 ) : <Skeleton rows={5} label="Loading threat summary" />

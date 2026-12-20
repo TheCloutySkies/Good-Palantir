@@ -483,6 +483,26 @@ const server = app.listen(COLLECTOR_MODE ? 0 : PORT, () => {
     warmHomeCaches().catch((e) => console.warn('[home] warmup:', e.message))
   }, warmHomeDelayMs)
 
+  // Crime bootstrap: read the compact payload once so the first Crime open is
+  // instant and never parses the big datasets on the request path.
+  setTimeout(() => {
+    try {
+      const crimeData = require('./services/crimeData')
+      const boot = crimeData.getBootstrap()
+      console.log('[crime] prewarmed states=', boot?.states?.length || 0, 'metros=', boot?.metroMarkers?.length || 0)
+    } catch (e) {
+      console.warn('[crime] prewarm:', e.message)
+    }
+  }, 1200)
+
+  // Free public webcams: warm the catalogs so the first viewport does not wait.
+  setTimeout(() => {
+    require('./services/cameras')
+      .warmWebcams()
+      .then((info) => console.log('[webcams] prewarmed catalogs=', info.catalogs, 'cameras=', info.cameras))
+      .catch((e) => console.warn('[webcams] prewarm:', e.message))
+  }, 4000)
+
   // Flock cameras: download the list and build the spatial index at boot, so
   // the first map view is answered from memory instead of waiting on DeFlock.
   setTimeout(() => {
