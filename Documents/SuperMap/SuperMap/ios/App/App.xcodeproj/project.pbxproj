@@ -33,6 +33,7 @@
 		08FB62A341FB36C726E13A2A /* BatmanNativePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07E6080F33621087D3722129 /* BatmanNativePlugin.swift */; };
 		EAB51A33EC079491A502D8E5 /* IntroSequenceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C92B849822E9E172EB72FB /* IntroSequenceView.swift */; };
 		5EE3BC633E495D74D0426AC7 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 66D95464D024832D0CEF55A3 /* GoogleService-Info.plist */; };
+		9F1C2B3A4D5E6F708192A3B4 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9F1C2B3A4D5E6F708192A3B5 /* PrivacyInfo.xcprivacy */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
@@ -72,6 +73,7 @@
 		07E6080F33621087D3722129 /* BatmanNativePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatmanNativePlugin.swift; sourceTree = "<group>"; };
 		D7C92B849822E9E172EB72FB /* IntroSequenceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntroSequenceView.swift; sourceTree = "<group>"; };
 		66D95464D024832D0CEF55A3 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = GoogleService-Info.plist; sourceTree = "<group>"; };
+		9F1C2B3A4D5E6F708192A3B5 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -124,6 +126,7 @@
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
 				504EC3131FED79650016851F /* Info.plist */,
+				9F1C2B3A4D5E6F708192A3B5 /* PrivacyInfo.xcprivacy */,
 				2FAD9762203C412B000D30F8 /* config.xml */,
 				50B271D01FEDC1A000F3C39B /* public */,
 				66D95464D024832D0CEF55A3 /* GoogleService-Info.plist */,
@@ -229,6 +232,7 @@
 				50379B232058CBB4000EE86E /* capacitor.config.json in Resources */,
 				2FAD9763203C412B000D30F8 /* config.xml in Resources */,
 				5EE3BC633E495D74D0426AC7 /* GoogleService-Info.plist in Resources */,
+				9F1C2B3A4D5E6F708192A3B4 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

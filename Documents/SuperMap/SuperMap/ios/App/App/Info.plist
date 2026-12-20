@@ -50,6 +50,10 @@
 	<string>Face ID unlocks your vault and confirms it is you.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Good Palantir centers the map on your location and shows nearby weather, crime and local reports.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Good Palantir uses the microphone only while you record a voice note in the messenger.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Good Palantir lets you pick photos and profile pictures to send and post.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
