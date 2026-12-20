@@ -21,3 +21,24 @@ export function isIosNative() {
     return false
   }
 }
+
+export function isAndroidNative() {
+  try {
+    return Capacitor.getPlatform() === 'android'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The iPhone wrapper ships SwiftUI screens and the GoodPhone plugin. Android
+ * uses the same Capacitor wrapper with the web phone shell, so only the
+ * SwiftUI/GoodPhone branches should be limited to iOS.
+ */
+export function isIosNativeApp() {
+  return isNativeApp() && isIosNative()
+}
+
+export function isAndroidNativeApp() {
+  return isNativeApp() && isAndroidNative()
+}

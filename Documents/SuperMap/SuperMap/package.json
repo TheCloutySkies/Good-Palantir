@@ -9,6 +9,9 @@
     "dev:all": "concurrently -n app,api -c blue,green \"vite\" \"cd ../situational-awareness-api && node server.js\"",
     "build": "vite build",
     "prebuild:ios": "node ../scripts/build-home-seed.mjs && node ../scripts/check-css-balance.mjs",
+    "prebuild:android": "node ../scripts/build-home-seed.mjs && node ../scripts/check-css-balance.mjs",
+    "build:android": "vite build --mode android",
+    "android:sync": "npm run build:android && cap sync android",
     "build:ios": "vite build --mode ios",
     "ios:sync": "npm run build:ios && cap sync ios",
     "lint": "eslint .",
@@ -23,6 +26,7 @@
   },
   "dependencies": {
     "@capacitor-firebase/authentication": "^9.0.0",
+    "@capacitor/android": "^9.2.0",
     "@capacitor/app": "^9.0.2",
     "@capacitor/browser": "^9.0.2",
     "@capacitor/core": "^9.2.0",

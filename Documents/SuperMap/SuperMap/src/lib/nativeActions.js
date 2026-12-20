@@ -8,7 +8,7 @@
  * sheet for links and files, and Files for an export (an `a.download` click is
  * silently ignored in WKWebView).
  */
-import { isNativeApp } from './nativePlatform'
+import { isIosNativeApp, isNativeApp } from './nativePlatform'
 
 /** The public web app. A link shared from the wrapper must not say https://localhost. */
 export const PUBLIC_SITE_ORIGIN = 'https://good-palantir.vercel.app'
@@ -21,15 +21,17 @@ export function shareOrigin() {
 export async function openExternal(url) {
   const href = String(url || '').trim()
   if (!href) return false
-  if (isNativeApp()) {
+  if (isIosNativeApp()) {
     try {
       const { registerPlugin } = await import('@capacitor/core')
       const GoodPhone = registerPlugin('GoodPhone')
       await GoodPhone.presentBrowser({ url: href, title: '' })
       return true
     } catch {
-      /* fall through to the Safari view */
+      /* fall through to the in-app browser */
     }
+  }
+  if (isNativeApp()) {
     try {
       const { Browser } = await import('@capacitor/browser')
       await Browser.open({ url: href })

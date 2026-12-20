@@ -18,17 +18,17 @@ export function isLoopbackHost(hostname) {
   return LOOPBACK.test(String(hostname || '')) || String(hostname || '').endsWith('.local')
 }
 
-/** `npm run build:ios` runs Vite in mode ios; the wrapper also injects Capacitor. */
-function isIosBuild() {
-  return import.meta.env?.VITE_APP_TARGET === 'ios'
-    || import.meta.env?.MODE === 'ios'
-    || isNativeApp()
+/** `npm run build:ios` and `npm run build:android` run Vite in their mode. */
+function isNativeBuild() {
+  const target = import.meta.env?.VITE_APP_TARGET
+  const mode = import.meta.env?.MODE
+  return target === 'ios' || target === 'android' || mode === 'ios' || mode === 'android' || isNativeApp()
 }
 
 export function getApiBase() {
   const raw = import.meta.env?.VITE_API_URL
   if (raw !== undefined && raw !== '') return String(raw).replace(/\/$/, '')
-  if (isIosBuild()) return DIRECT_API_BASE
+  if (isNativeBuild()) return DIRECT_API_BASE
   if (typeof window === 'undefined') return DEV_API_BASE
   const { hostname, origin, protocol } = window.location
   if (protocol === 'capacitor:') return DIRECT_API_BASE

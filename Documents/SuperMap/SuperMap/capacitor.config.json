@@ -12,6 +12,10 @@
     "contentInset": "never",
     "scrollEnabled": true
   },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#080c0a"
+  },
   "plugins": {
     "FirebaseAuthentication": {
       "providers": ["google.com"]

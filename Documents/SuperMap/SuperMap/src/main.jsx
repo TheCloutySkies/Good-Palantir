@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import { Analytics } from '@vercel/analytics/react'
 import { wakeApiEarly } from './lib/homeBootstrap.js'
-import { isNativeApp } from './lib/nativePlatform.js'
+import { isAndroidNativeApp, isNativeApp } from './lib/nativePlatform.js'
 import { installNativeGeolocation } from './lib/nativeGeolocation.js'
 import { installBackupBridge } from './lib/backupBridge.js'
 import NativeRouteBridge from './lib/nativeRouteBridge.jsx'
@@ -41,6 +41,7 @@ if (phoneBoot) document.documentElement.dataset.mobTheme = getMobileTheme()
 // any component asks where the visitor is.
 if (isNativeApp()) {
   document.documentElement.classList.add('is-native')
+  if (isAndroidNativeApp()) document.documentElement.classList.add('is-android-native')
   installNativeGeolocation()
 }
 installBackupBridge()
