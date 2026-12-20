@@ -518,8 +518,9 @@ private struct BatmanAnalysisTab: View {
             .disabled(caseDoc.nodes.count < 2 || current?.busy == true)
             .opacity(caseDoc.nodes.count < 2 || current?.busy == true ? 0.5 : 1)
             if current?.busy == true {
-                HStack(spacing: 8) {
-                    ProgressView().tint(GoodStyle.blue)
+                VStack(alignment: .leading, spacing: 6) {
+                    GoodLoadingBar(text: "ThielBot is reading \(min(caseDoc.nodes.count, 40)) item\(caseDoc.nodes.count == 1 ? "" : "s")", compact: true)
+                        .frame(maxWidth: 240)
                     Text("ThielBot is reading \(min(caseDoc.nodes.count, 40)) item\(caseDoc.nodes.count == 1 ? "" : "s")…")
                         .font(.system(size: 13))
                         .foregroundStyle(GoodStyle.dim)
@@ -1279,8 +1280,8 @@ private struct BatmanAddEvidenceView: View {
                 .foregroundStyle(GoodStyle.red)
         }
         if store.web.busy {
-            ProgressView()
-                .tint(GoodStyle.blue)
+            GoodLoadingBar(text: "Searching the web", compact: true)
+                .frame(maxWidth: 220)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 16)
         } else if store.web.results.isEmpty {
@@ -2349,8 +2350,8 @@ private struct BatmanWebSearchView: View {
                         .foregroundStyle(GoodStyle.red)
                 }
                 if store.web.busy {
-                    ProgressView()
-                        .tint(GoodStyle.blue)
+                    GoodLoadingBar(text: "Searching the web", compact: true)
+                        .frame(maxWidth: 220)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 20)
                 } else if store.web.results.isEmpty {

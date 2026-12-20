@@ -53,6 +53,10 @@ public class GoodPhonePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "presentForensics", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "dismissForensics", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "routeReady", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setAccent", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getOfflineState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "refreshOffline", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setMyArea", returnType: CAPPluginReturnPromise),
     ]
 
     static weak var shared: GoodPhonePlugin?
@@ -86,7 +90,17 @@ public class GoodPhonePlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.async {
             self.routeReady = true
             self.flushRoute()
+            NotificationCenter.default.post(name: .goodWebReady, object: nil)
             call.resolve()
+        }
+    }
+
+    /// Every layout or look change reaches the web shell too, so the page and
+    /// the phone app never disagree about the accent, theme or text size.
+    func notifyLayoutChange() {
+        let layout = GoodLayoutPrefs.shared.exportLayout()
+        DispatchQueue.main.async {
+            self.notifyListeners("layoutAction", data: ["layout": layout])
         }
     }
 
@@ -404,6 +418,80 @@ public class GoodPhonePlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.async {
             _ = GoodLayoutPrefs.shared.applyLayout(raw)
             call.resolve(["layout": GoodLayoutPrefs.shared.exportLayout()])
+        }
+    }
+
+    @objc func setAccent(_ call: CAPPluginCall) {
+        let accent = call.getString("accent") ?? GoodAccent.defaultHex
+        DispatchQueue.main.async {
+            GoodLayoutPrefs.shared.setAccent(accent)
+            call.resolve(["accent": GoodLayoutPrefs.shared.accent])
+        }
+    }
+
+    @MainActor private func offlinePayload() -> [String: Any] {
+        let store = GoodOfflineStore.shared
+        var out: [String: Any] = [
+            "areas": store.areas.map { area -> [String: Any] in
+                [
+                    "id": area.id, "name": area.name, "lat": area.lat, "lon": area.lon,
+                    "radiusMiles": area.radiusMiles, "kinds": area.kinds,
+                    "updatedAt": area.updatedAt * 1000, "sizeBytes": area.sizeBytes,
+                    "counts": area.counts,
+                ]
+            },
+            "alertsEnabled": store.alertsEnabled,
+            "alerts": store.localAlerts.prefix(60).map { item -> [String: Any] in
+                [
+                    "id": item.id, "kind": item.kind, "source": item.source, "title": item.title,
+                    "detail": item.detail, "link": item.link, "timeMs": item.timeMs ?? 0,
+                    "lat": item.lat ?? 0, "lon": item.lon ?? 0,
+                    "distanceMiles": item.distanceMiles ?? 0,
+                ]
+            },
+            "news": store.localNews.prefix(60).map { item -> [String: Any] in
+                [
+                    "id": item.id, "source": item.source, "title": item.title,
+                    "url": item.link, "snippet": item.detail,
+                    "publishedAt": item.timeMs.map { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: $0 / 1000)) } ?? "",
+                ]
+            },
+            "place": store.localPlace,
+            "updatedAt": (store.localUpdatedAt?.timeIntervalSince1970 ?? 0) * 1000,
+            "message": store.message,
+            "error": store.error,
+        ]
+        if let area = store.myArea {
+            out["myArea"] = [
+                "name": area.name, "lat": area.lat, "lon": area.lon,
+                "radiusMiles": area.radiusMiles, "updatedAt": area.updatedAt * 1000,
+            ]
+        }
+        return out
+    }
+
+    @objc func getOfflineState(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            call.resolve(self.offlinePayload())
+        }
+    }
+
+    @objc func refreshOffline(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            _ = await GoodOfflineStore.shared.refreshLocalAlerts(notify: false)
+            await GoodOfflineStore.shared.refreshDueAreas()
+            call.resolve(self.offlinePayload())
+        }
+    }
+
+    @objc func setMyArea(_ call: CAPPluginCall) {
+        let lat = call.getDouble("lat") ?? 0
+        let lon = call.getDouble("lon") ?? 0
+        let radius = call.getDouble("radiusMiles") ?? 25
+        let name = call.getString("name") ?? "My area"
+        Task { @MainActor in
+            GoodOfflineStore.shared.setMyArea(name: name, lat: lat, lon: lon, radiusMiles: radius)
+            call.resolve(self.offlinePayload())
         }
     }
 
@@ -941,6 +1029,9 @@ struct GoodPerson: Identifiable, Equatable {
     let displayName: String
     let emoji: String
     let handle: String
+    var presence: String = "offline"
+    var tagline: String = ""
+    var bio: String = ""
 
     var payload: [String: Any] {
         ["uid": id, "displayName": displayName, "emoji": emoji, "handle": handle]
@@ -954,7 +1045,10 @@ struct GoodPerson: Identifiable, Equatable {
             id: uid,
             displayName: name,
             emoji: gpString(dict["emoji"]).isEmpty ? "◈" : gpString(dict["emoji"]),
-            handle: gpString(dict["handle"])
+            handle: gpString(dict["handle"]),
+            presence: gpString(dict["presence"]).isEmpty ? "offline" : gpString(dict["presence"]),
+            tagline: gpString(dict["bulletinTagline"]).isEmpty ? gpString(dict["tagline"]) : gpString(dict["bulletinTagline"]),
+            bio: gpString(dict["bio"])
         )
     }
 }
@@ -969,25 +1063,80 @@ struct GoodConversation: Identifiable, Equatable {
     let lastBody: String
     let updatedMs: Double?
     let unread: Int
+    let kind: String
+    let description: String
+    let publicRoom: Bool
+    let memberCount: Int
+    let request: Bool
+    let members: [GoodPerson]
+    let lastSender: String
+    let readAtMs: [String: Double]
+    let createdBy: String
+    let joined: Bool
 
-    static func parse(_ raw: [Any]) -> [GoodConversation] {
+    var isGroup: Bool { kind == "group" }
+    var isRoom: Bool { kind == "room" }
+    var isDirect: Bool { kind == "dm" }
+
+    static func parse(_ raw: [Any], myUid: String) -> [GoodConversation] {
         (raw as? [[String: Any]] ?? []).compactMap { dict in
             let id = gpString(dict["id"])
             guard !id.isEmpty else { return nil }
-            let name = gpString(dict["name"]).isEmpty ? "Anonymous" : gpString(dict["name"])
+            let kindRaw = gpString(dict["kind"])
+            let memberRows = (dict["members"] as? [String: Any] ?? [:])
+            let memberUids = (dict["memberUids"] as? [Any] ?? []).map { gpString($0) }.filter { !$0.isEmpty }
+            let others: [GoodPerson] = (memberRows.keys.sorted()).compactMap { uid in
+                guard uid != myUid else { return nil }
+                let row = memberRows[uid] as? [String: Any] ?? [:]
+                let person = GoodPerson.parse(["uid": uid, "displayName": row["displayName"], "emoji": row["emoji"], "handle": row["handle"]])
+                return person
+            }
+            let firstOther = others.first
+            let name = gpString(dict["name"])
+            let dmName = firstOther?.displayName ?? "Anonymous"
+            let kind = kindRaw.isEmpty ? "dm" : kindRaw
+            let requestMap = dict["requests"] as? [String: Any] ?? [:]
+            let readMap = dict["readAtMs"] as? [String: Any] ?? [:]
+            var readAt: [String: Double] = [:]
+            for (uid, value) in readMap {
+                if let ms = gpDouble(value) { readAt[uid] = ms }
+            }
+            let requests = gpBool(requestMap[myUid])
+            let publicRoom = gpBool(dict["public"]) || gpString(dict["visibility"]) == "public"
+            let title = kind == "dm" ? dmName : (name.isEmpty ? "Chat" : name)
             return GoodConversation(
                 id: id,
-                name: name,
-                emoji: gpString(dict["emoji"]).isEmpty ? "◈" : gpString(dict["emoji"]),
-                handle: gpString(dict["handle"]),
+                name: title,
+                emoji: kind == "dm" ? (firstOther?.emoji ?? "◈") : (gpString(dict["emoji"]).isEmpty ? (kind == "room" ? "🌐" : "👥") : gpString(dict["emoji"])),
+                handle: kind == "dm" ? (firstOther?.handle ?? "") : "",
                 presence: gpString(dict["presence"]).isEmpty ? "offline" : gpString(dict["presence"]),
-                tagline: gpString(dict["tagline"]),
+                tagline: kind == "dm" ? (firstOther?.tagline ?? "") : "",
                 lastBody: gpString(dict["lastBody"]),
-                updatedMs: gpDouble(dict["updatedMs"]),
-                unread: Int(gpDouble(dict["unread"]) ?? 0)
+                updatedMs: gpDouble(dict["updatedAtMs"]),
+                unread: {
+                    if let map = dict["unread"] as? [String: Any] { return Int(gpDouble(map[myUid]) ?? 0) }
+                    return Int(gpDouble(dict["unread"]) ?? 0)
+                }(),
+                kind: kind,
+                description: gpString(dict["description"]),
+                publicRoom: publicRoom,
+                memberCount: max(memberUids.count, others.count + 1),
+                request: requests,
+                members: others,
+                lastSender: gpString(dict["lastSender"]),
+                readAtMs: readAt,
+                createdBy: gpString(dict["createdBy"]),
+                joined: gpBool(dict["joined"]) || (!gpBool(dict["public"]) && gpString(dict["visibility"]) != "public")
             )
         }
     }
+}
+
+struct GoodReaction: Identifiable, Equatable {
+    let emoji: String
+    let count: Int
+    let mine: Bool
+    var id: String { emoji }
 }
 
 struct GoodMessage: Identifiable, Equatable {
@@ -999,21 +1148,48 @@ struct GoodMessage: Identifiable, Equatable {
     let mediaUrl: String?
     let mediaPath: String?
     let itemTitle: String
+    let senderId: String
+    let senderName: String
+    let senderEmoji: String
+    let mediaKind: String
+    let mediaName: String
+    let mediaDurationMs: Double?
+    let mediaSize: Double?
+    let reactions: [GoodReaction]
 
-    static func parse(_ raw: [Any]) -> [GoodMessage] {
+    var hasMedia: Bool { mediaKind == "image" || mediaKind == "file" || mediaKind == "voice" }
+
+    static func parse(_ raw: [Any], myUid: String) -> [GoodMessage] {
         (raw as? [[String: Any]] ?? []).compactMap { dict in
             let id = gpString(dict["id"])
             guard !id.isEmpty else { return nil }
             let media = dict["media"] as? [String: Any] ?? [:]
+            let fromUid = gpString(dict["fromUid"])
+            let reactionMap = dict["reactions"] as? [String: Any] ?? [:]
+            var reactions: [GoodReaction] = []
+            for (emoji, value) in reactionMap {
+                let uids = (value as? [Any] ?? []).map { gpString($0) }.filter { !$0.isEmpty }
+                if uids.isEmpty { continue }
+                reactions.append(GoodReaction(emoji: emoji, count: uids.count, mine: uids.contains(myUid)))
+            }
+            reactions.sort { $0.emoji < $1.emoji }
             return GoodMessage(
                 id: id,
                 conversationId: gpString(dict["conversationId"]),
                 body: gpString(dict["body"]),
-                mine: gpBool(dict["mine"]),
-                createdMs: gpDouble(dict["createdMs"]),
+                mine: gpBool(dict["mine"]) || (gpString(dict["fromUid"]) == myUid),
+                createdMs: gpDouble(dict["createdAtMs"]) ?? gpDouble(dict["createdMs"]),
                 mediaUrl: gpString(media["url"]).isEmpty ? nil : gpString(media["url"]),
                 mediaPath: gpString(media["path"]).isEmpty ? nil : gpString(media["path"]),
-                itemTitle: gpString((dict["item"] as? [String: Any])?["title"])
+                itemTitle: gpString((dict["item"] as? [String: Any])?["title"]),
+                senderId: fromUid,
+                senderName: gpString(dict["senderName"]).isEmpty ? "Anonymous" : gpString(dict["senderName"]),
+                senderEmoji: gpString(dict["senderEmoji"]).isEmpty ? "◈" : gpString(dict["senderEmoji"]),
+                mediaKind: gpString(media["kind"]).isEmpty ? (gpString(media["url"]).isEmpty ? "" : "image") : gpString(media["kind"]),
+                mediaName: gpString(media["name"]),
+                mediaDurationMs: gpDouble(media["durationMs"]),
+                mediaSize: gpDouble(media["size"]),
+                reactions: reactions
             )
         }
     }
@@ -1023,27 +1199,39 @@ struct GoodMessengerData: Equatable {
     var meName: String = "You"
     var meEmoji: String = "◈"
     var meHandle: String = ""
+    var meUid: String = ""
     var conversations: [GoodConversation] = []
     var messages: [GoodMessage] = []
     var people: [GoodPerson] = []
+    var rooms: [GoodConversation] = []
     var activeId: String? = nil
     var error: String = ""
     var searching: Bool = false
+    var typing: [String] = []
 
     static func parse(_ raw: [String: Any]?) -> GoodMessengerData {
         guard let raw else { return GoodMessengerData() }
         let me = raw["me"] as? [String: Any] ?? [:]
         let active = gpString(raw["activeId"])
+        let myUid = gpString(me["uid"])
+        let typingRows = (raw["typing"] as? [[String: Any]] ?? []).compactMap { row -> String? in
+            let name = gpString(row["name"]).isEmpty ? "Someone" : gpString(row["name"])
+            return name
+        }
+        let convos = GoodConversation.parse(raw["conversations"] as? [Any] ?? [], myUid: myUid)
         return GoodMessengerData(
             meName: gpString(me["displayName"]).isEmpty ? "You" : gpString(me["displayName"]),
             meEmoji: gpString(me["emoji"]).isEmpty ? "◈" : gpString(me["emoji"]),
             meHandle: gpString(me["handle"]),
-            conversations: GoodConversation.parse(raw["conversations"] as? [Any] ?? []),
-            messages: GoodMessage.parse(raw["messages"] as? [Any] ?? []),
+            meUid: myUid,
+            conversations: convos,
+            messages: GoodMessage.parse(raw["messages"] as? [Any] ?? [], myUid: myUid),
             people: (raw["people"] as? [[String: Any]] ?? []).compactMap(GoodPerson.parse),
+            rooms: GoodConversation.parse(raw["rooms"] as? [Any] ?? [], myUid: myUid),
             activeId: active.isEmpty ? nil : active,
             error: gpString(raw["error"]),
-            searching: gpBool(raw["searching"])
+            searching: gpBool(raw["searching"]),
+            typing: typingRows
         )
     }
 }

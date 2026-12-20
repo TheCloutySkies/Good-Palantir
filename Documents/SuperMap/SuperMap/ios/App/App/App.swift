@@ -20,6 +20,7 @@ struct RootView: View {
     @ObservedObject private var prefs = GoodLayoutPrefs.shared
     @State private var showCustomize = false
     @State private var checkedLaunch = false
+    @State private var webReady = false
 
     var body: some View {
         Group {
@@ -31,8 +32,21 @@ struct RootView: View {
                 }
                 .transition(.opacity)
             } else {
-                CapacitorView()
-                    .ignoresSafeArea()
+                ZStack {
+                    CapacitorView()
+                        .ignoresSafeArea()
+                    if !webReady {
+                        ZStack {
+                            GoodStyle.bg.ignoresSafeArea()
+                            GoodLoadingBar(text: "Opening Good Palantir")
+                                .padding(.horizontal, 44)
+                        }
+                        .transition(.opacity)
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .goodWebReady)) { _ in
+                    withAnimation(.easeOut(duration: 0.25)) { webReady = true }
+                }
                     .onOpenURL { url in
                         SceneDelegateProxy.shared.handle(openURL: url)
                     }
@@ -55,7 +69,7 @@ struct RootView: View {
             }
             // The phone's own look (dark by default) carries into every
             // presented screen, the web view included.
-            GoodThemeApplier.apply(theme: prefs.theme)
+            GoodThemeApplier.apply(theme: prefs.theme, accent: prefs.accent)
         }
         .onChange(of: prefs.customizeSeen) { seen in
             // Replay customization from Settings brings the flow back.

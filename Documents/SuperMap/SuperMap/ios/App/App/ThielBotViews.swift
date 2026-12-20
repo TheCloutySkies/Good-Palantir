@@ -34,6 +34,13 @@ struct ThielBotRoot: View {
                             }
                             if engine.pending && (engine.turns.last?.text.isEmpty ?? true) {
                                 thinkingRow
+                            } else if engine.pending {
+                                HStack(spacing: 8) {
+                                    ThielBotLogoView(height: 22)
+                                    GoodLoadingBar(text: engine.phase.isEmpty ? "Writing the answer…" : engine.phase, compact: true)
+                                        .frame(maxWidth: 220)
+                                }
+                                .padding(.leading, 2)
                             }
                             Color.clear.frame(height: 1).id("thielbot-bottom")
                         }
@@ -163,15 +170,14 @@ struct ThielBotRoot: View {
     private var thinkingRow: some View {
         HStack(alignment: .top, spacing: 10) {
             ThielBotLogoView(height: 28)
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(GoodStyle.dim)
-                Text("Reading the records and the web")
-                    .font(.system(size: 14))
+            VStack(alignment: .leading, spacing: 5) {
+                GoodLoadingBar(text: engine.phase.isEmpty ? "Reading the records…" : engine.phase)
+                Text(engine.includeWeb ? "Reading the records and the web" : "Reading the records")
+                    .font(.system(size: 12))
                     .foregroundStyle(GoodStyle.dim)
             }
-            .padding(.top, 4)
+            .frame(maxWidth: 320, alignment: .leading)
+            .padding(.top, 2)
         }
     }
 
@@ -192,6 +198,33 @@ struct ThielBotRoot: View {
                 .padding(.vertical, 8)
             }
             Rectangle().fill(GoodStyle.line).frame(height: 1)
+            HStack(spacing: 8) {
+                Button {
+                    engine.setIncludeWeb(!engine.includeWeb)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(engine.includeWeb ? "Web search on" : "Web search off")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(engine.includeWeb ? Color.white : GoodStyle.dim)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 28)
+                    .background(engine.includeWeb ? GoodStyle.blue : GoodStyle.card2)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(engine.includeWeb ? Color.clear : GoodStyle.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(engine.includeWeb ? "Turn web search off for this question" : "Turn web search on for this question")
+                .accessibilityValue(engine.includeWeb ? "On" : "Off")
+                Spacer(minLength: 4)
+                Text("Asked once per question")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(GoodStyle.dim)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Ask ThielBot", text: $draft, axis: .vertical)
                     .lineLimit(1...5)

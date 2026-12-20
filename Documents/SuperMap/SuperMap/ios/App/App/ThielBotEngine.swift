@@ -407,14 +407,15 @@ enum ThielBotServerClient {
         apiBase: String,
         question: String,
         client: [String: Any]?,
-        compact: Bool
+        compact: Bool,
+        includeWeb: Bool = true
     ) async throws -> ThielBotServerContext {
         let root = base(apiBase)
         guard let url = URL(string: root + "/api/thielbot/context") else { throw ThielBotError.badURL }
         var body: [String: Any] = [
             "question": question,
             "compact": compact,
-            "includeWeb": true,
+            "includeWeb": includeWeb,
         ]
         if let client, JSONSerialization.isValidJSONObject(client) { body["client"] = client }
         let json = try await post(url, body: body, timeout: 50)
@@ -431,12 +432,12 @@ enum ThielBotServerClient {
         )
     }
 
-    static func ask(apiBase: String, question: String, client: [String: Any]?) async throws -> ThielBotServerAnswer {
+    static func ask(apiBase: String, question: String, client: [String: Any]?, includeWeb: Bool = true) async throws -> ThielBotServerAnswer {
         let root = base(apiBase)
         guard let url = URL(string: root + "/api/thielbot/ask") else { throw ThielBotError.badURL }
         var body: [String: Any] = [
             "question": question,
-            "includeWeb": true,
+            "includeWeb": includeWeb,
         ]
         if let client, JSONSerialization.isValidJSONObject(client) { body["client"] = client }
         let json = try await post(url, body: body, timeout: 70)
@@ -538,6 +539,90 @@ enum ThielBotIntelligence {
 // MARK: - Engine
 
 @MainActor
+extension ThielBotServerClient {
+    /// Stream one answer from the server as NDJSON: context first, then deltas.
+    /// A short request timeout means an asleep server falls back quickly.
+    static func streamAsk(
+        apiBase: String,
+        question: String,
+        client: [String: Any]?,
+        includeWeb: Bool,
+        onStatus: @escaping (String) -> Void,
+        onDelta: @escaping (String) -> Void
+    ) async throws -> ThielBotServerAnswer {
+        let root = base(apiBase)
+        guard let url = URL(string: root + "/api/thielbot/ask") else { throw ThielBotError.badURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 14
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+        var body: [String: Any] = [
+            "question": question,
+            "includeWeb": includeWeb,
+            "stream": true,
+        ]
+        if let client, JSONSerialization.isValidJSONObject(client) { body["client"] = client }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status >= 200 && status < 300 else {
+            var text = ""
+            for try await line in bytes.lines.prefix(4) { text += line }
+            throw ThielBotError.badResponse(text.isEmpty ? "ThielBot answered \(status)." : text)
+        }
+        var result: ThielBotServerAnswer?
+        var streamed = ""
+        onStatus("Reading the records…")
+        for try await line in bytes.lines {
+            if Task.isCancelled { break }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            guard let data = trimmed.data(using: .utf8),
+                  let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+            let type = gpString(event["type"])
+            if type == "context" {
+                let web = (event["web"] as? [String: Any]) ?? [:]
+                let webCount = Int(gpDouble(web["count"]) ?? 0)
+                onStatus(webCount > 0 ? "Reading the records and the web…" : "Writing the answer…")
+                continue
+            }
+            if type == "delta" {
+                let delta = gpString(event["text"])
+                if delta.isEmpty { continue }
+                streamed += delta
+                if streamed.count == delta.count { onStatus("Writing the answer…") }
+                onDelta(delta)
+                continue
+            }
+            if type == "error" {
+                let message = gpString(event["error"])
+                throw ThielBotError.badResponse(message.isEmpty ? "ThielBot could not answer that just now." : message)
+            }
+            if type == "done" {
+                let payload = (event["result"] as? [String: Any]) ?? [:]
+                let answer = gpString(payload["answer"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = answer.isEmpty ? streamed.trimmingCharacters(in: .whitespacesAndNewlines) : answer
+                guard !text.isEmpty else { break }
+                let sources = citations(from: payload["sources"])
+                let webSources = citations(from: payload["webSources"])
+                result = ThielBotServerAnswer(
+                    answer: text,
+                    sources: sources,
+                    webSources: webSources,
+                    status: "ThielBot cloud",
+                    local: gpBool(payload["local"])
+                )
+            }
+        }
+        if let result { return result }
+        let text = streamed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw ThielBotError.emptyAnswer }
+        return ThielBotServerAnswer(answer: text, sources: [], webSources: [], status: "ThielBot cloud", local: false)
+    }
+}
+
+@MainActor
 final class ThielBotEngine: ObservableObject {
     @Published var turns: [ThielBotTurn] = []
     @Published var pending = false
@@ -546,7 +631,11 @@ final class ThielBotEngine: ObservableObject {
     @Published var threadTitle = "New chat"
     @Published var threads: [ThielThreadRecord] = []
     @Published var statusNote = ""
+    @Published var phase = ""
+    /// Web search for the next question. Off by default and remembered.
+    @Published var includeWeb: Bool
 
+    static let webKey = "goodpalantir.thielbot.web.v1"
     let apiBase: String
     var clientContext: [String: Any]?
     private let history = ThielBotHistory.shared
@@ -555,6 +644,11 @@ final class ThielBotEngine: ObservableObject {
 
     init(apiBase: String) {
         self.apiBase = apiBase
+        if UserDefaults.standard.object(forKey: Self.webKey) == nil {
+            self.includeWeb = false
+        } else {
+            self.includeWeb = UserDefaults.standard.bool(forKey: Self.webKey)
+        }
         self.threads = history.threads()
         historyObserver = NotificationCenter.default.addObserver(
             forName: .thielBotHistoryChanged,
@@ -579,11 +673,17 @@ final class ThielBotEngine: ObservableObject {
         clientContext = raw
     }
 
+    func setIncludeWeb(_ next: Bool) {
+        includeWeb = next
+        UserDefaults.standard.set(next, forKey: Self.webKey)
+    }
+
     func newChat() {
         task?.cancel()
         pending = false
         error = ""
         statusNote = ""
+        phase = ""
         threadId = ""
         threadTitle = "New chat"
         turns = []
@@ -645,6 +745,7 @@ final class ThielBotEngine: ObservableObject {
         guard !question.isEmpty, !pending else { return }
         error = ""
         statusNote = ""
+        phase = "Reading the records…"
         pending = true
 
         if threadId.isEmpty {
@@ -696,144 +797,122 @@ final class ThielBotEngine: ObservableObject {
     }
 
     private func generate(question: String, assistantId: String, threadId: String) async {
-        let route = ThielBotIntelligence.preferredRoute()
-        var usedRoute = route
-        var context: ThielBotServerContext?
         var answer = ""
         var cites: [ThielBotCitation] = []
         var status = ""
+        var failure: String = ""
+        let wantsWeb = includeWeb
 
+        func finish(_ text: String, _ rows: [ThielBotCitation], _ provider: String) {
+            answer = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            cites = rows
+            status = provider
+        }
+
+        // 1) The server first: it streams, so words arrive within seconds.
         do {
-            if route == .server {
-                let server = try await ThielBotServerClient.ask(apiBase: apiBase, question: question, client: clientContext)
-                answer = server.answer
-                cites = server.webSources + server.sources.filter { row in !server.webSources.contains(where: { $0.id == row.id }) }
-                status = server.status
-            } else {
-                // A compact context is enough for the on-device model; Private
-                // Cloud can take the fuller context when the device has room.
-                let compact = route == .onDevice
-                var request = try await ThielBotServerClient.context(
-                    apiBase: apiBase,
-                    question: question,
-                    client: clientContext,
-                    compact: compact
-                )
-                if request.context.isEmpty {
-                    throw ThielBotError.badResponse("ThielBot could not read the records just now.")
-                }
-                if request.personal, !request.lore.isEmpty {
-                    // A personal question or small talk: ThielBot's own reply,
-                    // written in the server, so no model is woken for it.
-                    answer = request.lore
-                    status = "ThielBot"
-                    cites = []
-                } else {
-                    let prompt = ThielBotIntelligence.prompt(question: question, context: request.context)
-                    let instructions = ThielBotIntelligence.instructions()
-
-                    if route == .onDevice && (request.context.count > 14000 || !ThielBotIntelligence.onDeviceAvailable()) {
-                        if ThielBotIntelligence.privateCloudAvailable() {
-                            usedRoute = .privateCloud
-                            request = try await ThielBotServerClient.context(
-                                apiBase: apiBase,
-                                question: question,
-                                client: clientContext,
-                                compact: false
-                            )
-                        }
+            var streamed = ""
+            let server = try await ThielBotServerClient.streamAsk(
+                apiBase: apiBase,
+                question: question,
+                client: clientContext,
+                includeWeb: wantsWeb,
+                onStatus: { [weak self] note in
+                    Task { @MainActor in
+                        self?.phase = note
+                        self?.setTurn(id: assistantId, status: note)
                     }
-
-                    if usedRoute == .onDevice {
-                        do {
-                            answer = try await ThielBotIntelligence.answerOnDevice(prompt: prompt, instructions: instructions)
-                            status = "On this iPhone"
-                        } catch {
-                            if ThielBotIntelligence.privateCloudAvailable() {
-                                usedRoute = .privateCloud
-                                request = try await ThielBotServerClient.context(
-                                    apiBase: apiBase,
-                                    question: question,
-                                    client: clientContext,
-                                    compact: false
-                                )
-                                let fullPrompt = ThielBotIntelligence.prompt(question: question, context: request.context)
-                                answer = try await ThielBotIntelligence.answerPrivateCloud(prompt: fullPrompt, instructions: instructions)
-                                status = "ThielBot cloud"
-                            } else {
-                                throw error
-                            }
-                        }
-                    } else if usedRoute == .privateCloud {
-                        do {
-                            answer = try await ThielBotIntelligence.answerPrivateCloud(prompt: prompt, instructions: instructions)
-                            status = "ThielBot cloud"
-                        } catch {
-                            let server = try await ThielBotServerClient.ask(apiBase: apiBase, question: question, client: clientContext)
-                            answer = server.answer
-                            status = server.status
-                        }
-                    } else {
-                        let server = try await ThielBotServerClient.ask(apiBase: apiBase, question: question, client: clientContext)
-                        answer = server.answer
-                        status = server.status
+                },
+                onDelta: { [weak self] delta in
+                    streamed += delta
+                    Task { @MainActor in
+                        self?.setTurn(id: assistantId, text: streamed, status: "")
                     }
-                    cites = request.sources
                 }
-            }
+            )
+            finish(
+                server.answer,
+                server.webSources + server.sources.filter { row in !server.webSources.contains(where: { $0.id == row.id }) },
+                server.status
+            )
         } catch {
-            // If the local path failed for any reason, the server is still one
-            // step away. Only when both fail does the turn show an error.
-            if usedRoute != .server {
+            // 2) The server did not answer: Apple on-device, then Private
+            //    Cloud. This is also the offline route.
+            let route = ThielBotIntelligence.preferredRoute()
+            if route != .server {
                 do {
-                    let server = try await ThielBotServerClient.ask(apiBase: apiBase, question: question, client: clientContext)
-                    answer = server.answer
-                    cites = server.webSources + server.sources.filter { row in !server.webSources.contains(where: { $0.id == row.id }) }
-                    status = server.status
-                    usedRoute = .server
-                } catch {
-                    answer = ""
-                }
-            }
-            if answer.isEmpty {
-                let message = (error as? LocalizedError)?.errorDescription ?? "ThielBot could not answer that just now."
-                await MainActor.run {
-                    self.error = message
-                    self.pending = false
-                    self.setTurn(id: assistantId, text: "ThielBot could not answer that just now. \(message)", cites: [], status: "")
-                    self.history.updateMessage(
-                        id: assistantId,
-                        text: "ThielBot could not answer that just now. \(message)",
-                        cites: [],
-                        status: ""
+                    await MainActor.run { self.phase = "Reading the records on this iPhone…" }
+                    var request = try await ThielBotServerClient.context(
+                        apiBase: apiBase,
+                        question: question,
+                        client: clientContext,
+                        compact: route == .onDevice,
+                        includeWeb: false
                     )
+                    if request.context.isEmpty {
+                        throw ThielBotError.badResponse("ThielBot could not read the records just now.")
+                    }
+                    if request.personal, !request.lore.isEmpty {
+                        finish(request.lore, [], "ThielBot")
+                    } else {
+                        let prompt = ThielBotIntelligence.prompt(question: question, context: request.context)
+                        let instructions = ThielBotIntelligence.instructions()
+                        await MainActor.run { self.phase = "Writing the answer on this iPhone…" }
+                        if route == .onDevice {
+                            do {
+                                let local = try await ThielBotIntelligence.answerOnDevice(prompt: prompt, instructions: instructions)
+                                finish(local, request.sources, "On this iPhone")
+                            } catch {
+                                if ThielBotIntelligence.privateCloudAvailable() {
+                                    request = try await ThielBotServerClient.context(
+                                        apiBase: apiBase,
+                                        question: question,
+                                        client: clientContext,
+                                        compact: false,
+                                        includeWeb: false
+                                    )
+                                    let fullPrompt = ThielBotIntelligence.prompt(question: question, context: request.context)
+                                    let cloud = try await ThielBotIntelligence.answerPrivateCloud(prompt: fullPrompt, instructions: instructions)
+                                    finish(cloud, request.sources, "ThielBot cloud")
+                                } else {
+                                    throw error
+                                }
+                            }
+                        } else {
+                            let cloud = try await ThielBotIntelligence.answerPrivateCloud(prompt: prompt, instructions: instructions)
+                            finish(cloud, request.sources, "ThielBot cloud")
+                        }
+                    }
+                } catch {
+                    failure = (error as? LocalizedError)?.errorDescription ?? "ThielBot could not read the records on this iPhone."
                 }
-                return
             }
         }
 
-        // Reveal the answer a little at a time, so the thread reads like a
-        // reply arriving rather than a block landing all at once.
-        let finalText = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        let total = finalText.count
-        let step = max(1, total / 36)
-        var shown = 0
-        while shown < total {
-            if Task.isCancelled { break }
-            shown = min(total, shown + step)
-            let end = finalText.index(finalText.startIndex, offsetBy: shown)
-            let partial = String(finalText[..<end])
-            self.setTurn(id: assistantId, text: partial, cites: [], status: "")
-            try? await Task.sleep(nanoseconds: 16_000_000)
-        }
         if Task.isCancelled { return }
-        self.setTurn(id: assistantId, text: finalText, cites: cites, status: status)
-        self.statusNote = status
-        self.pending = false
-        self.history.updateMessage(id: assistantId, text: finalText, cites: cites, status: status)
-        self.history.touchThread(id: threadId)
-        self.refreshThreads()
+        let finalText = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if finalText.isEmpty {
+            let message = failure.isEmpty ? "ThielBot could not answer that just now." : failure
+            await MainActor.run {
+                self.error = message
+                self.pending = false
+                self.phase = ""
+                self.setTurn(id: assistantId, text: "ThielBot could not answer that just now. \(message)", cites: [], status: "")
+                self.history.updateMessage(id: assistantId, text: "ThielBot could not answer that just now. \(message)", cites: [], status: "")
+            }
+            return
+        }
+        await MainActor.run {
+            self.setTurn(id: assistantId, text: finalText, cites: cites, status: status)
+            self.statusNote = status
+            self.pending = false
+            self.phase = ""
+            self.history.updateMessage(id: assistantId, text: finalText, cites: cites, status: status)
+            self.history.touchThread(id: threadId)
+            self.refreshThreads()
+        }
     }
+
 }
 
 // MARK: - Shared helpers for intents

@@ -239,6 +239,7 @@ enum GoodSettingsPage {
     case profile
     case pals
     case privacy
+    case offline
 }
 
 enum GoodAuthMode {
@@ -330,14 +331,13 @@ struct GoodSettingsRoot: View {
             case .profile: GoodProfilePage(store: store)
             case .pals: GoodPalsPage(store: store)
             case .privacy: GoodPrivacyPage(store: store)
+            case .offline: GoodOfflineAreasPage(store: GoodOfflineStore.shared)
             }
         } else if !store.data.authReady {
             VStack(spacing: 10) {
                 Spacer()
-                ProgressView().tint(GoodStyle.blue)
-                Text("Checking your account…")
-                    .font(.system(size: 14))
-                    .foregroundStyle(GoodStyle.dim)
+                GoodLoadingBar(text: "Checking your account…")
+                    .frame(maxWidth: 280)
                 Spacer()
             }
         } else if store.data.signedIn {
@@ -353,6 +353,7 @@ struct GoodSettingsRoot: View {
         case .profile: return "Profile"
         case .pals: return "Pals"
         case .privacy: return "Privacy"
+        case .offline: return "Offline areas"
         }
     }
 }
@@ -399,6 +400,30 @@ struct GoodSignInView: View {
                     .lineSpacing(2)
                 formCard
                 otherWays
+                GoodGroupCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Your look")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(GoodStyle.ink)
+                        GoodAccentPicker()
+                        HStack(spacing: 8) {
+                            ForEach([("dark", "Dark"), ("light", "Light")], id: \.0) { value, label in
+                                Button {
+                                    GoodLayoutPrefs.shared.setTheme(value)
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 14, weight: GoodLayoutPrefs.shared.theme == value ? .semibold : .regular))
+                                        .foregroundStyle(GoodLayoutPrefs.shared.theme == value ? Color.white : GoodStyle.ink)
+                                        .frame(maxWidth: .infinity, minHeight: 38)
+                                        .background(GoodLayoutPrefs.shared.theme == value ? GoodStyle.blue : GoodStyle.card2)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(14)
+                }
                 GoodAlertsCard()
                 GoodBackupCard()
             }
@@ -577,6 +602,62 @@ struct GoodSettingsMain: View {
                     onOpen(.privacy)
                 }
                 .listRowBackground(GoodStyle.card)
+                GoodSettingsRow(
+                    symbol: "arrow.down.circle.fill",
+                    title: "Offline areas",
+                    detail: GoodOfflineStore.shared.areas.isEmpty
+                        ? "Save a centre and size"
+                        : "\(GoodOfflineStore.shared.areas.count) saved",
+                    tint: GoodStyle.amber,
+                    showsChevron: true
+                ) {
+                    onOpen(.offline)
+                }
+                .listRowBackground(GoodStyle.card)
+            }
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Accent colour")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(GoodStyle.dim)
+                    GoodAccentPicker()
+                    HStack(spacing: 8) {
+                        ForEach([("dark", "Dark"), ("light", "Light")], id: \.0) { value, label in
+                            Button {
+                                prefs.setTheme(value)
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 14, weight: prefs.theme == value ? .semibold : .regular))
+                                    .foregroundStyle(prefs.theme == value ? Color.white : GoodStyle.ink)
+                                    .frame(maxWidth: .infinity, minHeight: 38)
+                                    .background(prefs.theme == value ? GoodStyle.blue : GoodStyle.card2)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(prefs.theme == value ? [.isSelected] : [])
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        ForEach([("small", "Small"), ("normal", "Normal"), ("large", "Large")], id: \.0) { value, label in
+                            Button {
+                                prefs.setTextSize(value)
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 14, weight: prefs.textSize == value ? .semibold : .regular))
+                                    .foregroundStyle(prefs.textSize == value ? Color.white : GoodStyle.ink)
+                                    .frame(maxWidth: .infinity, minHeight: 38)
+                                    .background(prefs.textSize == value ? GoodStyle.blue : GoodStyle.card2)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(prefs.textSize == value ? [.isSelected] : [])
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+                .listRowBackground(GoodStyle.card)
+            } header: {
+                Text("Look")
             }
             Section {
                 Toggle(isOn: Binding(

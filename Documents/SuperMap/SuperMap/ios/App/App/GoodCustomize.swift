@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The first-run flow on the iPhone: welcome, look, tabs, dashboard cards.
+/// The first-run flow on the iPhone: welcome, look, tabs, dashboard cards and area.
 /// The XP intro and the web landing page retire on the phone, so a new visitor
 /// sets up an app that already fits them before the dashboard opens.
 struct GoodCustomizeFlowView: View {
@@ -11,12 +11,12 @@ struct GoodCustomizeFlowView: View {
     @State private var appeared = false
     @AppStorage("goodpalantir.customize.step.v1") private var storedStep = 0
 
-    private let titles = ["Welcome", "Your look", "Your tabs", "Your dashboard", "Ready"]
+    private let titles = ["Welcome", "Your look", "Your tabs", "Your dashboard", "Your area", "Ready"]
 
     init(onFinish: @escaping () -> Void) {
         self.onFinish = onFinish
         let preview = UserDefaults.standard.integer(forKey: "customizeStep")
-        _step = State(initialValue: min(max(preview, 0), 4))
+        _step = State(initialValue: min(max(preview, 0), 5))
     }
 
     var body: some View {
@@ -52,7 +52,7 @@ struct GoodCustomizeFlowView: View {
                     .foregroundStyle(GoodStyle.dim)
             }
             Spacer(minLength: 8)
-            if step < 4 {
+            if step < 5 {
                 Button("Skip") {
                     finish(skip: true)
                 }
@@ -69,7 +69,7 @@ struct GoodCustomizeFlowView: View {
 
     private var progress: some View {
         HStack(spacing: 5) {
-            ForEach(0..<5, id: \.self) { index in
+            ForEach(0..<6, id: \.self) { index in
                 Capsule()
                     .fill(index <= step ? GoodStyle.blue : GoodStyle.line)
                     .frame(height: 4)
@@ -80,7 +80,7 @@ struct GoodCustomizeFlowView: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Step \(step + 1) of 5, \(titles[step])")
+        .accessibilityLabel("Step \(step + 1) of 6, \(titles[step])")
     }
 
     @ViewBuilder
@@ -90,6 +90,7 @@ struct GoodCustomizeFlowView: View {
         case 1: lookPage
         case 2: tabsPage
         case 3: cardsPage
+        case 4: areaPage
         default: readyPage
         }
     }
@@ -159,6 +160,11 @@ struct GoodCustomizeFlowView: View {
                     }
                 }
                 .animation(.spring(response: 0.3, dampingFraction: 0.8), value: prefs.textSize)
+                Text("Accent colour")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(GoodStyle.dim)
+                    .padding(.top, 6)
+                GoodAccentPicker()
                 GoodPreviewLine(text: "This is how a card title reads in your choice.")
                     .padding(.top, 8)
             }
@@ -202,6 +208,24 @@ struct GoodCustomizeFlowView: View {
         }
     }
 
+    private var areaPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Your area")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(GoodStyle.ink)
+                Text("Local alerts and free local news follow one centre and radius. You can also save offline areas later from Settings or the Maps layer sheet.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(GoodStyle.dim)
+                    .lineSpacing(3)
+                GoodAreaSettingsView(store: GoodOfflineStore.shared)
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+    }
+
     private var readyPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -241,7 +265,7 @@ struct GoodCustomizeFlowView: View {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(GoodStyle.line, lineWidth: 1)
                 )
-                Text("\(prefs.visibleCards.count) dashboard card\(prefs.visibleCards.count == 1 ? "" : "s") on, \(prefs.theme == "dark" ? "dark" : "light") look, \(prefs.textSize) text")
+                Text("\(prefs.visibleCards.count) dashboard card\(prefs.visibleCards.count == 1 ? "" : "s") on, \(prefs.theme == "dark" ? "dark" : "light") look, \(prefs.textSize) text\(GoodOfflineStore.shared.myArea == nil ? "" : ", my area saved")")
                     .font(.system(size: 13))
                     .foregroundStyle(GoodStyle.dim)
             }
@@ -259,13 +283,13 @@ struct GoodCustomizeFlowView: View {
                 .frame(maxWidth: 120)
             }
             GoodPrimaryButton(
-                title: step == 4 ? "Open dashboard" : "Continue",
-                symbol: step == 4 ? "checkmark" : "chevron.right"
+                title: step == 5 ? "Open dashboard" : "Continue",
+                symbol: step == 5 ? "checkmark" : "chevron.right"
             ) {
-                if step == 4 {
+                if step == 5 {
                     finish(skip: false)
                 } else {
-                    step = min(4, step + 1)
+                    step = min(5, step + 1)
                 }
             }
         }
@@ -284,6 +308,7 @@ struct GoodCustomizeFlowView: View {
             prefs.resetCards()
             prefs.setTheme("dark")
             prefs.setTextSize("normal")
+            prefs.setAccent(GoodAccent.defaultHex)
         }
         prefs.markCustomizeSeen()
         onFinish()

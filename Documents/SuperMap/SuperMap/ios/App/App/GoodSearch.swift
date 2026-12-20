@@ -128,12 +128,8 @@ struct GoodSearchRoot: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if data.state == "loading" {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small).tint(GoodStyle.dim)
-                                Text("Searching…")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(GoodStyle.dim)
-                            }
+                            GoodLoadingBar(text: "Searching the records", compact: true)
+                                .frame(maxWidth: 220)
                             .padding(.vertical, 8)
                         }
                         if !data.sections.isEmpty {

@@ -41,7 +41,12 @@ enum GoodBackgroundRefresh {
 
     static func run(task: BGAppRefreshTask) async {
         schedule()
-        let work = Task { await refreshNow() }
+        let work = Task {
+            let ok = await refreshNow()
+            let local = await GoodOfflineStore.shared.refreshLocalAlerts(notify: true)
+            await GoodOfflineStore.shared.refreshDueAreas()
+            return ok || local
+        }
         task.expirationHandler = {
             work.cancel()
         }
@@ -119,6 +124,8 @@ enum GoodBackgroundRefresh {
                     changedClock: changedClock
                 )
             }
+            await GoodOfflineStore.shared.refreshDueAreas()
+            await GoodOfflineStore.shared.refreshLocalAlerts(notify: true)
             return true
         } catch {
             return false
@@ -186,7 +193,7 @@ struct GoodAlertsCard: View {
                         Text("Threat alerts")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(GoodStyle.ink)
-                        Text("A local alert when the threat level or the Doomsday Clock changes.")
+                        Text("A local alert when the threat level, the Doomsday Clock or a local alert in my area changes.")
                             .font(.system(size: 12))
                             .foregroundStyle(GoodStyle.dim)
                             .lineSpacing(2)

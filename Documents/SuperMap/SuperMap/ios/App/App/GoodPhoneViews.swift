@@ -1,6 +1,9 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import Combine
+import AVFoundation
+import PhotosUI
 
 // MARK: - The shared look
 //
@@ -47,8 +50,10 @@ enum GoodStyle {
     static let line = gpAdaptive(dark: 0x2E363E, light: 0xD1D1D6)
     static let ink = gpAdaptive(dark: 0xEDF1F5, light: 0x1C1C1E)
     static let dim = gpAdaptive(dark: 0x9AA4AE, light: 0x6C6C70)
-    static let blue = gpAdaptive(dark: 0x0A84FF, light: 0x007AFF)
-    static let blueDeep = gpAdaptive(dark: 0x0A5AD6, light: 0x0055CC)
+    /// The accent follows the visitor's choice; Apple blue until one is picked.
+    static let blue = Color(uiColor: UIColor { _ in GoodAccent.uiColor(GoodAccent.currentHex()) })
+    static let blueDeep = Color(uiColor: UIColor { _ in GoodAccent.deepUIColor(GoodAccent.currentHex()) })
+    static let accentSoft = Color(uiColor: UIColor { _ in GoodAccent.uiColor(GoodAccent.currentHex()).withAlphaComponent(0.16) })
     static let green = gpAdaptive(dark: 0x32D74B, light: 0x34C759)
     static let red = gpAdaptive(dark: 0xFF453A, light: 0xFF3B30)
     static let amber = gpAdaptive(dark: 0xFF9F0A, light: 0xFF9500)
@@ -103,6 +108,164 @@ func goodThreatColor(_ level: String) -> Color {
 
 private func goodQuakeMag(_ hazard: GoodHazard) -> String {
     hazard.magnitude
+}
+
+extension Notification.Name {
+    /// The web shell has loaded and its listener is ready.
+    static let goodWebReady = Notification.Name("goodpalantir.webReady")
+}
+
+// MARK: - Accent and loading
+
+/// The accent colour the visitor picked. Apple blue is the default; a hex value
+/// from the shared controls or the colour picker is kept on this iPhone.
+enum GoodAccent {
+    static let key = "goodpalantir.native.accent.v1"
+    static let defaultHex = "#0A84FF"
+    static let presets: [(name: String, hex: String)] = [
+        ("Blue", "#0A84FF"),
+        ("Violet", "#A78BFA"),
+        ("Green", "#32D74B"),
+        ("Orange", "#FF9F0A"),
+        ("Pink", "#FF375F"),
+        ("Graphite", "#8E8E93"),
+    ]
+
+    static func normalize(_ raw: String?) -> String {
+        let text = String(raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard text.count == 7, text.hasPrefix("#"), text.dropFirst().allSatisfy({ $0.isHexDigit }) else {
+            return defaultHex
+        }
+        return text
+    }
+
+    static func currentHex() -> String {
+        normalize(UserDefaults.standard.string(forKey: key))
+    }
+
+    static func rgb(_ raw: String) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        let text = normalize(raw)
+        let value = UInt32(text.dropFirst(), radix: 16) ?? 0x0A84FF
+        return (
+            CGFloat((value >> 16) & 0xFF) / 255,
+            CGFloat((value >> 8) & 0xFF) / 255,
+            CGFloat(value & 0xFF) / 255
+        )
+    }
+
+    static func color(_ raw: String) -> Color {
+        let c = rgb(raw)
+        return Color(.sRGB, red: Double(c.r), green: Double(c.g), blue: Double(c.b), opacity: 1)
+    }
+
+    static func uiColor(_ raw: String) -> UIColor {
+        let c = rgb(raw)
+        return UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
+    }
+
+    static func deepUIColor(_ raw: String) -> UIColor {
+        let c = rgb(raw)
+        return UIColor(red: c.r * 0.78, green: c.g * 0.78, blue: c.b * 0.78, alpha: 1)
+    }
+
+    static func hex(_ color: Color) -> String {
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard ui.getRed(&r, green: &g, blue: &b, alpha: &a) else { return defaultHex }
+        return String(format: "#%02X%02X%02X", Int(round(r * 255)), Int(round(g * 255)), Int(round(b * 255)))
+    }
+}
+
+/// The XP-style loading bar with the GP mark: a small window of lit blocks
+/// marches left to right until the thing it waits for arrives.
+struct GoodLoadingBar: View {
+    var text: String = "Loading"
+    var compact: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var phase = 0
+    private let segments = 9
+    private let timer = Timer.publish(every: 0.11, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !compact {
+                HStack(spacing: 8) {
+                    GoodMark(height: 22)
+                    Text(text)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(GoodStyle.dim)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                }
+            }
+            GeometryReader { proxy in
+                let gap: CGFloat = 3
+                let width = max(6, (proxy.size.width - gap * CGFloat(segments - 1)) / CGFloat(segments))
+                HStack(spacing: gap) {
+                    ForEach(0..<segments, id: \.self) { index in
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(isOn(index) ? GoodStyle.blue : GoodStyle.card2)
+                            .frame(width: width, height: 11)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                    .strokeBorder(GoodStyle.line, lineWidth: 0.5)
+                            )
+                    }
+                }
+            }
+            .frame(height: 11)
+        }
+        .onReceive(timer) { _ in
+            guard !reduceMotion else { return }
+            phase = (phase + 1) % (segments + 3)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+    }
+
+    private func isOn(_ index: Int) -> Bool {
+        if reduceMotion { return index < segments / 2 + 1 }
+        let head = phase % (segments + 3)
+        return index <= head && index > head - 3
+    }
+}
+
+/// The accent swatches, shared by the setup look page, Home customize and Settings.
+struct GoodAccentPicker: View {
+    @ObservedObject private var prefs = GoodLayoutPrefs.shared
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(GoodAccent.presets, id: \.hex) { preset in
+                    Button {
+                        prefs.setAccent(preset.hex)
+                    } label: {
+                        Circle()
+                            .fill(GoodAccent.color(preset.hex))
+                            .frame(width: 32, height: 32)
+                            .padding(3)
+                            .overlay(
+                                Circle().strokeBorder(
+                                    prefs.accent == preset.hex ? GoodStyle.ink : GoodStyle.line,
+                                    lineWidth: prefs.accent == preset.hex ? 2 : 1
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(preset.name) accent")
+                    .accessibilityAddTraits(prefs.accent == preset.hex ? [.isSelected] : [])
+                }
+                ColorPicker("Custom accent", selection: Binding(
+                    get: { GoodAccent.color(prefs.accent) },
+                    set: { next in prefs.setAccent(GoodAccent.hex(next)) }
+                ), supportsOpacity: false)
+                .labelsHidden()
+                .frame(width: 38, height: 38)
+                .accessibilityLabel("Custom accent color")
+            }
+        }
+    }
 }
 
 // MARK: - Shared pieces
@@ -335,6 +498,7 @@ struct GoodHomeRoot: View {
     @State private var showAllScreens = false
     @State private var showCardPicker = false
     @State private var showTabPicker = false
+    @State private var showLookPicker = false
     @State private var editing = false
     @State private var draggedCard: String?
 
@@ -381,6 +545,57 @@ struct GoodHomeRoot: View {
         .sheet(isPresented: $showTabPicker) {
             pickerSheet(title: "Bottom tabs", subtitle: "Home and Settings stay pinned", onDone: { showTabPicker = false }) {
                 GoodTabPickerView(prefs: prefs)
+            }
+        }
+        .sheet(isPresented: $showLookPicker) {
+            pickerSheet(title: "Your look", subtitle: "Accent, light or dark, and text size", onDone: { showLookPicker = false }) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Accent colour")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(GoodStyle.dim)
+                        GoodAccentPicker()
+                        Text("Light or dark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(GoodStyle.dim)
+                        HStack(spacing: 8) {
+                            ForEach([("dark", "Dark"), ("light", "Light")], id: \.0) { value, label in
+                                Button {
+                                    prefs.setTheme(value)
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 15, weight: prefs.theme == value ? .semibold : .regular))
+                                        .foregroundStyle(prefs.theme == value ? Color.white : GoodStyle.ink)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .background(prefs.theme == value ? GoodStyle.blue : GoodStyle.card2)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(prefs.theme == value ? [.isSelected] : [])
+                            }
+                        }
+                        Text("Text size")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(GoodStyle.dim)
+                        HStack(spacing: 8) {
+                            ForEach([("small", "Small"), ("normal", "Normal"), ("large", "Large")], id: \.0) { value, label in
+                                Button {
+                                    prefs.setTextSize(value)
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 15, weight: prefs.textSize == value ? .semibold : .regular))
+                                        .foregroundStyle(prefs.textSize == value ? Color.white : GoodStyle.ink)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .background(prefs.textSize == value ? GoodStyle.blue : GoodStyle.card2)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(prefs.textSize == value ? [.isSelected] : [])
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
             }
         }
     }
@@ -443,6 +658,7 @@ struct GoodHomeRoot: View {
         HStack(spacing: 8) {
             editChip("Tabs", symbol: "rectangle.bottomthird.inset.filled") { showTabPicker = true }
             editChip("Cards", symbol: "square.grid.2x2") { showCardPicker = true }
+            editChip("Look", symbol: "paintpalette.fill") { showLookPicker = true }
             editChip("Reset", symbol: "arrow.counterclockwise") {
                 prefs.resetCards()
                 prefs.resetTabs()
@@ -1702,7 +1918,7 @@ struct GoodThielBotRoot: View {
                 .background(GoodStyle.card2)
                 .clipShape(Circle())
             HStack(spacing: 8) {
-                ProgressView()
+                GoodLoadingBar(text: "Loading")
                     .controlSize(.small)
                     .tint(GoodStyle.dim)
                 Text("Reading the records")
@@ -1911,27 +2127,84 @@ struct GoodMessengerRoot: View {
     let onClose: () -> Void
 
     @State private var query = ""
+    @State private var chatSearch = ""
+    @State private var showChatSearch = false
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
+    @State private var tab = 0
+    @State private var showGroupSheet = false
+    @State private var showRoomSheet = false
+    @State private var showSettings = false
+    @State private var profile: GoodProfileTarget?
+    @State private var photoPick: PhotosPickerItem?
+    @State private var showFileImporter = false
+    @State private var recorder = GoodVoiceRecorder()
+    @State private var recording = false
+    @State private var recordSeconds = 0.0
+    @State private var sendingMedia = false
+    @State private var mediaError = ""
+    @State private var showNewMenu = false
+    @AppStorage("goodpalantir.messenger.readReceipts") private var readReceipts = true
+    @AppStorage("goodpalantir.messenger.typing") private var typingOn = true
+    @AppStorage("goodpalantir.messenger.mediaGallery") private var mediaAuto = true
+    @State private var lastTypingSent = Date.distantPast
+    private let recordTimer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     private var data: GoodMessengerData { store.data }
 
     private var active: GoodConversation? {
         guard let id = data.activeId, !id.isEmpty else { return nil }
-        return data.conversations.first { $0.id == id }
+        return data.conversations.first { $0.id == id } ?? data.rooms.first { $0.id == id }
+    }
+
+    private var requests: [GoodConversation] {
+        data.conversations.filter(\.request)
+    }
+
+    private var chats: [GoodConversation] {
+        data.conversations.filter { !$0.request && !($0.isRoom && !$0.joined && !$0.publicRoom) }
+            .filter { row in
+                // A public room is listed under Rooms until joined; once joined it stays in Chats.
+                !(row.isRoom && !row.joined)
+            }
+    }
+
+    private var rooms: [GoodConversation] {
+        var seen = Set<String>()
+        var out: [GoodConversation] = []
+        for row in data.rooms + data.conversations.filter({ $0.isRoom }) {
+            if seen.contains(row.id) { continue }
+            seen.insert(row.id)
+            out.append(row)
+        }
+        return out
     }
 
     private var rendered: [GoodMessage] {
-        // The page already drops messages past their timer before sending them.
-        data.messages
+        let needle = chatSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rows = data.messages
+        guard !needle.isEmpty else { return rows }
+        return rows.filter {
+            "\($0.body) \($0.senderName) \($0.mediaName) \($0.itemTitle)".lowercased().contains(needle)
+        }
     }
 
-    private var filteredConversations: [GoodConversation] {
+    private var filteredChats: [GoodConversation] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !needle.isEmpty else { return data.conversations }
-        return data.conversations.filter {
-            "\($0.name) \($0.handle) \($0.lastBody) \($0.tagline)".lowercased().contains(needle)
-        }
+        guard !needle.isEmpty else { return chats }
+        return chats.filter { "\($0.name) \($0.handle) \($0.lastBody) \($0.tagline)".lowercased().contains(needle) }
+    }
+
+    private var filteredRequests: [GoodConversation] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return requests }
+        return requests.filter { "\($0.name) \($0.lastBody)".lowercased().contains(needle) }
+    }
+
+    private var filteredRooms: [GoodConversation] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return rooms }
+        return rooms.filter { "\($0.name) \($0.description) \($0.lastBody)".lowercased().contains(needle) }
     }
 
     var body: some View {
@@ -1939,8 +2212,8 @@ struct GoodMessengerRoot: View {
             GoodStyle.bg.ignoresSafeArea()
             VStack(spacing: 0) {
                 header
-                if active != nil {
-                    thread
+                if let active {
+                    thread(active)
                 } else {
                     list
                 }
@@ -1948,6 +2221,8 @@ struct GoodMessengerRoot: View {
         }
         .onChange(of: data.activeId) { next in
             draft = ""
+            chatSearch = ""
+            showChatSearch = false
             if next != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     composerFocused = true
@@ -1956,7 +2231,57 @@ struct GoodMessengerRoot: View {
                 composerFocused = false
             }
         }
+        .sheet(isPresented: $showGroupSheet) {
+            GoodNewGroupSheet(store: store) { showGroupSheet = false }
+                .preferredColorScheme(GoodLayoutPrefs.shared.theme == "light" ? .light : .dark)
+        }
+        .sheet(isPresented: $showRoomSheet) {
+            GoodNewRoomSheet(store: store) { showRoomSheet = false }
+                .preferredColorScheme(GoodLayoutPrefs.shared.theme == "light" ? .light : .dark)
+        }
+        .sheet(isPresented: $showSettings) {
+            GoodMessageSettingsSheet(readReceipts: $readReceipts, typingOn: $typingOn, mediaAuto: $mediaAuto)
+                .presentationDetents([.medium, .large])
+                .preferredColorScheme(GoodLayoutPrefs.shared.theme == "light" ? .light : .dark)
+        }
+        .sheet(item: $profile) { target in
+            GoodProfileSheet(
+                target: target,
+                myName: data.meName,
+                myEmoji: data.meEmoji,
+                messages: data.messages,
+                onMessage: {
+                    profile = nil
+                    if target.person != nil && (active == nil || active?.id != target.conversationId) {
+                        store.send(["type": "openPerson", "person": target.person?.payload ?? [:]])
+                    }
+                },
+                onOpenProfile: {
+                    if let person = target.person {
+                        store.send(["type": "openProfile", "person": person.payload])
+                    }
+                },
+                onClose: { profile = nil }
+            )
+            .presentedColorScheme()
+        }
+        .onChange(of: photoPick) { item in
+            guard let item else { return }
+            sendPhoto(item)
+            photoPick = nil
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                sendFile(url)
+            }
+        }
+        .onReceive(recordTimer) { _ in
+            guard recording else { return }
+            recordSeconds = recorder.elapsed
+        }
     }
+
+    // MARK: Header
 
     private var header: some View {
         HStack(spacing: 10) {
@@ -1971,26 +2296,35 @@ struct GoodMessengerRoot: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Chats")
-                GoodAvatar(emoji: active.emoji, size: 38, presence: active.presence)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(active.name)
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(GoodStyle.ink)
-                        .lineLimit(1)
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(goodPresenceColor(active.presence))
-                            .frame(width: 6, height: 6)
-                        Text(goodPresenceLabel(active.presence))
+                Button {
+                    openProfile(for: active)
+                } label: {
+                    GoodAvatar(emoji: active.emoji, size: 38, presence: active.isDirect ? active.presence : "")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(active.name)'s profile")
+                Button {
+                    openProfile(for: active)
+                } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(active.name)
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(GoodStyle.ink)
+                            .lineLimit(1)
+                        Text(activeSubtitle(active))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(GoodStyle.dim)
                             .lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer(minLength: 6)
-                GoodBarButton(symbol: "xmark", label: "Close Messenger") {
-                    onClose()
+                .buttonStyle(.plain)
+                GoodBarButton(symbol: showChatSearch ? "xmark.circle.fill" : "magnifyingglass", label: showChatSearch ? "Close chat search" : "Search this chat") {
+                    showChatSearch.toggle()
+                    if !showChatSearch { chatSearch = "" }
                 }
+                GoodBarButton(symbol: "gearshape.fill", label: "Message settings") { showSettings = true }
+                GoodBarButton(symbol: "xmark", label: "Close Messenger") { onClose() }
             } else {
                 GoodMark()
                 VStack(alignment: .leading, spacing: 1) {
@@ -2002,9 +2336,36 @@ struct GoodMessengerRoot: View {
                         .foregroundStyle(GoodStyle.dim)
                 }
                 Spacer(minLength: 6)
-                GoodBarButton(symbol: "xmark", label: "Close Messenger") {
-                    onClose()
+                Menu {
+                    Button {
+                        store.send(["type": "clearPeople"])
+                        showGroupSheet = true
+                    } label: {
+                        Label("New group chat", systemImage: "person.2.fill")
+                    }
+                    Button {
+                        store.send(["type": "clearPeople"])
+                        showRoomSheet = true
+                    } label: {
+                        Label("New public room", systemImage: "globe")
+                    }
+                    Button {
+                        store.send(["type": "clearPeople"])
+                    } label: {
+                        Label("Find people", systemImage: "magnifyingglass")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(GoodStyle.blue)
+                        .frame(width: 40, height: 40)
+                        .background(GoodStyle.card2)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(GoodStyle.line, lineWidth: 1))
                 }
+                .accessibilityLabel("New chat, group or room")
+                GoodBarButton(symbol: "gearshape.fill", label: "Message settings") { showSettings = true }
+                GoodBarButton(symbol: "xmark", label: "Close Messenger") { onClose() }
             }
         }
         .padding(.horizontal, 12)
@@ -2016,20 +2377,32 @@ struct GoodMessengerRoot: View {
         }
     }
 
+    private func activeSubtitle(_ row: GoodConversation) -> String {
+        if !data.typing.isEmpty {
+            return data.typing.count == 1 ? "\(data.typing[0]) is typing…" : "\(data.typing.count) people are typing…"
+        }
+        if row.isRoom { return "Public room · \(row.memberCount) member\(row.memberCount == 1 ? "" : "s")" }
+        if row.isGroup { return "Group · \(row.memberCount) member\(row.memberCount == 1 ? "" : "s")" }
+        return "\(goodPresenceLabel(row.presence)) · @\(row.handle)"
+    }
+
+    // MARK: List
+
     private var list: some View {
         VStack(spacing: 0) {
             searchField
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
                 .padding(.bottom, 8)
+            GoodSegmentedBar(items: ["Chats", "Requests\(requests.isEmpty ? "" : " (\(requests.count))")", "Rooms"], selection: $tab)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if data.searching {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small).tint(GoodStyle.dim)
-                            Text("Looking for people")
-                                .font(.system(size: 13))
-                                .foregroundStyle(GoodStyle.dim)
+                            GoodLoadingBar(text: "Looking for people")
+                                .frame(maxWidth: 220)
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -2044,20 +2417,17 @@ struct GoodMessengerRoot: View {
                             .padding(.bottom, 4)
                         ForEach(data.people) { person in
                             Button {
-                                store.send([
-                                    "type": "openPerson",
-                                    "person": person.payload,
-                                ])
+                                store.send(["type": "openPerson", "person": person.payload])
                             } label: {
                                 HStack(spacing: 12) {
-                                    GoodAvatar(emoji: person.emoji, size: 44)
+                                    GoodAvatar(emoji: person.emoji, size: 44, presence: person.presence)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(person.displayName)
                                             .font(.system(size: 15, weight: .semibold))
                                             .foregroundStyle(GoodStyle.ink)
                                             .lineLimit(1)
                                         if !person.handle.isEmpty {
-                                            Text(person.handle)
+                                            Text("@\(person.handle)")
                                                 .font(.system(size: 12))
                                                 .foregroundStyle(GoodStyle.dim)
                                                 .lineLimit(1)
@@ -2075,58 +2445,30 @@ struct GoodMessengerRoot: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    if data.conversations.isEmpty && data.people.isEmpty && !data.searching {
-                        emptyList
-                    } else if !data.conversations.isEmpty {
-                        Text("CHATS")
-                            .font(.system(size: 10, weight: .heavy))
-                            .tracking(1)
-                            .foregroundStyle(GoodStyle.dim)
-                            .padding(.horizontal, 16)
-                            .padding(.top, 10)
-                            .padding(.bottom, 4)
-                    }
-                    ForEach(filteredConversations) { row in
-                        Button {
-                            store.send(["type": "select", "conversationId": row.id])
-                        } label: {
-                            HStack(spacing: 12) {
-                                GoodAvatar(emoji: row.emoji, size: 52, presence: row.presence)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(row.name)
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .foregroundStyle(GoodStyle.ink)
-                                            .lineLimit(1)
-                                        if let ms = row.updatedMs, ms > 0 {
-                                            Text(gpDateText(ms))
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(GoodStyle.dim)
-                                        }
-                                        Spacer(minLength: 4)
-                                        if row.unread > 0 {
-                                            Circle()
-                                                .fill(GoodStyle.blue)
-                                                .frame(width: 10, height: 10)
-                                        }
-                                    }
-                                    Text(row.lastBody.isEmpty
-                                        ? (row.tagline.isEmpty ? row.handle : row.tagline)
-                                        : row.lastBody)
-                                        .font(.system(size: 14, weight: row.unread > 0 ? .medium : .regular))
-                                        .foregroundStyle(row.unread > 0 ? GoodStyle.ink : GoodStyle.dim)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 11)
-                            .contentShape(Rectangle())
+                    if tab == 0 {
+                        if filteredChats.isEmpty && !data.searching && data.people.isEmpty {
+                            emptyList
                         }
-                        .buttonStyle(.plain)
+                        ForEach(filteredChats) { row in
+                            conversationRow(row, isRoomRow: false)
+                        }
+                    } else if tab == 1 {
+                        if filteredRequests.isEmpty {
+                            emptyState(symbol: "envelope.badge", title: "No message requests", detail: "Messages from people outside your pals wait here until you accept them.")
+                        }
+                        ForEach(filteredRequests) { row in
+                            requestRow(row)
+                        }
+                    } else {
+                        if filteredRooms.isEmpty {
+                            emptyState(symbol: "globe", title: "No public rooms yet", detail: "Open the plus button to make the first public room. Everyone can read it; signing in lets you post.")
+                        }
+                        ForEach(filteredRooms) { room in
+                            roomRow(room)
+                        }
                     }
-                    if !filteredConversations.isEmpty {
-                        Text(needleLine)
+                    if !filteredChats.isEmpty || !filteredRooms.isEmpty {
+                        Text(tab == 1 ? "Accepting a request moves it into Chats." : "Chats are kept in your account. Tap a chat to read it.")
                             .font(.system(size: 12))
                             .foregroundStyle(GoodStyle.dim)
                             .padding(.horizontal, 16)
@@ -2149,19 +2491,12 @@ struct GoodMessengerRoot: View {
         }
     }
 
-    private var needleLine: String {
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Messages are kept in your account. Tap a chat to read it."
-        }
-        return "Search by name or handle to find more people."
-    }
-
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(GoodStyle.dim)
-            TextField("Search people and chats", text: $query)
+            TextField("Search people, chats and rooms", text: $query)
                 .textFieldStyle(.plain)
                 .foregroundStyle(GoodStyle.ink)
                 .tint(GoodStyle.blue)
@@ -2186,25 +2521,171 @@ struct GoodMessengerRoot: View {
         .frame(minHeight: 44)
         .background(GoodStyle.card2)
         .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(GoodStyle.line, lineWidth: 1)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
+    }
+
+    private func conversationRow(_ row: GoodConversation, isRoomRow: Bool) -> some View {
+        Button {
+            store.send(["type": "select", "conversationId": row.id])
+        } label: {
+            HStack(spacing: 12) {
+                GoodAvatar(emoji: row.emoji, size: 52, presence: row.isDirect ? row.presence : "")
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(row.name)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(GoodStyle.ink)
+                            .lineLimit(1)
+                        if row.isGroup {
+                            Text("GROUP")
+                                .font(.system(size: 9, weight: .heavy))
+                                .tracking(0.5)
+                                .foregroundStyle(GoodStyle.blue)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(GoodStyle.blue.opacity(0.14))
+                                .clipShape(Capsule())
+                        } else if row.isRoom {
+                            Text(row.joined ? "ROOM" : "PUBLIC")
+                                .font(.system(size: 9, weight: .heavy))
+                                .tracking(0.5)
+                                .foregroundStyle(GoodStyle.green)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(GoodStyle.green.opacity(0.14))
+                                .clipShape(Capsule())
+                        }
+                        if let ms = row.updatedMs, ms > 0 {
+                            Text(gpDateText(ms))
+                                .font(.system(size: 12))
+                                .foregroundStyle(GoodStyle.dim)
+                        }
+                        Spacer(minLength: 4)
+                        if row.unread > 0 {
+                            Text("\(row.unread)")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .frame(minHeight: 18)
+                                .background(GoodStyle.blue)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    Text([row.lastSender.isEmpty ? "" : "\(row.lastSender): ", row.lastBody.isEmpty ? (row.description.isEmpty ? row.handle : row.description) : row.lastBody].joined())
+                        .font(.system(size: 14, weight: row.unread > 0 ? .medium : .regular))
+                        .foregroundStyle(row.unread > 0 ? GoodStyle.ink : GoodStyle.dim)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func requestRow(_ row: GoodConversation) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                store.send(["type": "select", "conversationId": row.id])
+            } label: {
+                HStack(spacing: 12) {
+                    GoodAvatar(emoji: row.emoji, size: 46)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.name)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(GoodStyle.ink)
+                        Text(row.lastBody.isEmpty ? "Wants to message you" : row.lastBody)
+                            .font(.system(size: 13))
+                            .foregroundStyle(GoodStyle.dim)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                }
+            }
+            .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                GoodPrimaryButton(title: "Accept", symbol: "checkmark") {
+                    store.send(["type": "acceptRequest", "conversationId": row.id])
+                }
+                GoodSecondaryButton(title: "Decline", symbol: "xmark") {
+                    store.send(["type": "declineRequest", "conversationId": row.id])
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(GoodStyle.line).frame(height: 1).padding(.leading, 16)
+        }
+    }
+
+    private func roomRow(_ room: GoodConversation) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            GoodAvatar(emoji: room.emoji, size: 48)
+            Button {
+                if room.joined {
+                    store.send(["type": "select", "conversationId": room.id])
+                } else {
+                    store.send(["type": "joinRoom", "conversationId": room.id])
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(room.name)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(GoodStyle.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(room.joined ? "Joined" : "Join")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(room.joined ? GoodStyle.green : GoodStyle.blue)
+                    }
+                    Text(room.description.isEmpty ? "Public room · anyone can read, signed-in accounts can post" : room.description)
+                        .font(.system(size: 13))
+                        .foregroundStyle(GoodStyle.dim)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.2.fill").font(.system(size: 10))
+                        Text("\(room.memberCount) member\(room.memberCount == 1 ? "" : "s")")
+                            .font(.system(size: 11, weight: .medium))
+                        if !room.lastBody.isEmpty {
+                            Text("· \(room.lastBody)")
+                                .font(.system(size: 11))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(GoodStyle.dim)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(GoodStyle.line).frame(height: 1).padding(.leading, 16)
+        }
     }
 
     private var emptyList: some View {
+        emptyState(symbol: "bubble.left.and.bubble.right", title: "No messages yet", detail: "Search for someone by name or handle, then start a chat. Your conversations show up here.")
+    }
+
+    private func emptyState(symbol: String, title: String, detail: String) -> some View {
         VStack(spacing: 14) {
-            Image(systemName: "bubble.left.and.bubble.right")
+            Image(systemName: symbol)
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(GoodStyle.blue)
                 .frame(width: 74, height: 74)
                 .background(GoodStyle.card)
                 .clipShape(Circle())
                 .overlay(Circle().strokeBorder(GoodStyle.line, lineWidth: 1))
-            Text("No messages yet")
+            Text(title)
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(GoodStyle.ink)
-            Text("Search for someone by name or handle, then start a chat. Your conversations show up here.")
+            Text(detail)
                 .font(.system(size: 14))
                 .foregroundStyle(GoodStyle.dim)
                 .multilineTextAlignment(.center)
@@ -2212,24 +2693,70 @@ struct GoodMessengerRoot: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 32)
-        .padding(.top, 56)
+        .padding(.top, 48)
     }
 
-    private var thread: some View {
+    // MARK: Thread
+
+    private func thread(_ active: GoodConversation) -> some View {
         VStack(spacing: 0) {
+            if showChatSearch {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(GoodStyle.dim)
+                    TextField("Search this chat", text: $chatSearch)
+                        .textFieldStyle(.plain)
+                        .foregroundStyle(GoodStyle.ink)
+                        .tint(GoodStyle.blue)
+                        .autocorrectionDisabled()
+                    if !chatSearch.isEmpty {
+                        Button("Clear") { chatSearch = "" }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GoodStyle.blue)
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(GoodStyle.card2)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 6) {
                         if rendered.isEmpty {
-                            Text("This is the start of the conversation. Say hello.")
+                            Text(chatSearch.isEmpty
+                                ? (active.isRoom ? "This is the start of the public room. Say hello." : "This is the start of the conversation. Say hello.")
+                                : "No messages in this chat match that search.")
                                 .font(.system(size: 13))
                                 .foregroundStyle(GoodStyle.dim)
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 30)
                         }
                         ForEach(rendered) { message in
-                            GoodBubbleRow(message: message, showStamp: showStamp(for: message))
-                                .id(message.id)
+                            GoodBubbleRow(
+                                message: message,
+                                conversation: active,
+                                myUid: data.meUid,
+                                showStamp: showStamp(for: message),
+                                readReceipts: readReceipts,
+                                onReact: { emoji in
+                                    store.send(["type": "react", "messageId": message.id, "emoji": emoji])
+                                },
+                                onProfile: {
+                                    openProfile(for: message, in: active)
+                                }
+                            )
+                            .id(message.id)
+                        }
+                        if !data.typing.isEmpty {
+                            HStack(spacing: 8) {
+                                GoodLoadingBar(text: data.typing.count == 1 ? "\(data.typing[0]) is typing…" : "\(data.typing.count) people are typing…", compact: true)
+                                    .frame(maxWidth: 200)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.top, 4)
                         }
                         Color.clear.frame(height: 1).id("thread-bottom")
                     }
@@ -2246,12 +2773,12 @@ struct GoodMessengerRoot: View {
                     proxy.scrollTo("thread-bottom", anchor: .bottom)
                 }
             }
-            if !data.error.isEmpty {
+            if !data.error.isEmpty || !mediaError.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(GoodStyle.amber)
-                    Text(data.error)
+                    Text(data.error.isEmpty ? mediaError : data.error)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(GoodStyle.ink)
                         .lineLimit(2)
@@ -2263,6 +2790,16 @@ struct GoodMessengerRoot: View {
                 .overlay(alignment: .top) {
                     Rectangle().fill(GoodStyle.line).frame(height: 1)
                 }
+            }
+            if sendingMedia || recording {
+                HStack(spacing: 8) {
+                    GoodLoadingBar(text: recording ? String(format: "Recording voice note · %.1fs", recordSeconds) : "Sending attachment…", compact: true)
+                        .frame(maxWidth: 240)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(GoodStyle.panel)
             }
             composer
         }
@@ -2283,8 +2820,41 @@ struct GoodMessengerRoot: View {
     private var composer: some View {
         VStack(spacing: 0) {
             Rectangle().fill(GoodStyle.line).frame(height: 1)
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message", text: $draft, axis: .vertical)
+            HStack(spacing: 6) {
+                PhotosPicker(selection: $photoPick, matching: .images, preferredItemEncoding: .automatic) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(GoodStyle.blue)
+                        .frame(width: 38, height: 38)
+                        .background(GoodStyle.card2)
+                        .clipShape(Circle())
+                }
+                .accessibilityLabel("Send a photo")
+                Button {
+                    showFileImporter = true
+                } label: {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(GoodStyle.blue)
+                        .frame(width: 38, height: 38)
+                        .background(GoodStyle.card2)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Send a file")
+                Button {
+                    toggleRecording()
+                } label: {
+                    Image(systemName: recording ? "stop.circle.fill" : "mic.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(recording ? GoodStyle.red : GoodStyle.blue)
+                        .frame(width: 38, height: 38)
+                        .background(GoodStyle.card2)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(recording ? "Stop and send voice note" : "Record a voice note")
+                TextField((active?.isRoom ?? false) ? "Message the room" : "Message", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .textFieldStyle(.plain)
                     .foregroundStyle(GoodStyle.ink)
@@ -2292,6 +2862,7 @@ struct GoodMessengerRoot: View {
                     .focused($composerFocused)
                     .submitLabel(.send)
                     .onSubmit { sendDraft() }
+                    .onChange(of: draft) { _ in noteTyping() }
                     .padding(.vertical, 9)
                 Button {
                     sendDraft()
@@ -2307,16 +2878,11 @@ struct GoodMessengerRoot: View {
                 .disabled(!canSend)
                 .accessibilityLabel("Send")
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 5)
+            .padding(.leading, 8)
+            .padding(.trailing, 6)
             .padding(.vertical, 4)
-            .background(GoodStyle.card)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule().strokeBorder(GoodStyle.line, lineWidth: 1)
-            )
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
         }
         .background(GoodStyle.panel.ignoresSafeArea(edges: .bottom))
     }
@@ -2327,11 +2893,313 @@ struct GoodMessengerRoot: View {
         draft = ""
         store.send(["type": "send", "text": text])
     }
+
+    private func noteTyping() {
+        guard typingOn, active != nil else { return }
+        guard Date().timeIntervalSince(lastTypingSent) > 3.5 else { return }
+        lastTypingSent = Date()
+        store.send(["type": "typing"])
+    }
+
+    private func openProfile(for conversation: GoodConversation) {
+        if conversation.isDirect {
+            let person = conversation.members.first ?? GoodPerson(id: "unknown", displayName: conversation.name, emoji: conversation.emoji, handle: conversation.handle, presence: conversation.presence, tagline: conversation.tagline)
+            profile = GoodProfileTarget(person: person, personId: person.id, name: conversation.name, emoji: conversation.emoji, handle: conversation.handle, presence: conversation.presence, tagline: conversation.tagline, bio: "", conversationId: conversation.id, isGroup: false)
+        } else {
+            profile = GoodProfileTarget(
+                person: nil,
+                personId: "",
+                name: conversation.name,
+                emoji: conversation.emoji,
+                handle: "",
+                presence: "",
+                tagline: conversation.description,
+                bio: "",
+                conversationId: conversation.id,
+                isGroup: true,
+                members: conversation.members
+            )
+        }
+    }
+
+    private func openProfile(for message: GoodMessage, in conversation: GoodConversation) {
+        if message.mine { return }
+        let member = conversation.members.first { $0.id == message.senderId }
+        let person = member ?? GoodPerson(id: message.senderId, displayName: message.senderName, emoji: message.senderEmoji, handle: "")
+        profile = GoodProfileTarget(
+            person: person,
+            personId: person.id,
+            name: person.displayName,
+            emoji: person.emoji,
+            handle: person.handle,
+            presence: person.presence,
+            tagline: person.tagline,
+            bio: person.bio,
+            conversationId: conversation.id,
+            isGroup: false
+        )
+    }
+
+    // MARK: Media
+
+    private func sendMedia(kind: String, data: Data, name: String, mime: String, durationMs: Double = 0) {
+        guard active != nil else { return }
+        mediaError = ""
+        if data.count > 7_000_000 {
+            mediaError = "Keep attachments under 7 MB."
+            return
+        }
+        sendingMedia = true
+        store.send([
+            "type": "sendMedia",
+            "kind": kind,
+            "name": name,
+            "mime": mime,
+            "durationMs": durationMs,
+            "dataBase64": data.base64EncodedString(),
+        ])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            sendingMedia = false
+        }
+    }
+
+    private func sendPhoto(_ item: PhotosPickerItem) {
+        mediaError = ""
+        Task {
+            guard let data = try? await item.loadTransferable(type: Data.self) else {
+                await MainActor.run { mediaError = "That photo could not be read." }
+                return
+            }
+            let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.72) ?? data
+            await MainActor.run {
+                sendMedia(kind: "image", data: jpeg, name: "Photo.jpg", mime: "image/jpeg")
+            }
+        }
+    }
+
+    private func sendFile(_ url: URL) {
+        mediaError = ""
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            mediaError = "That file could not be read."
+            return
+        }
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        sendMedia(kind: "file", data: data, name: url.lastPathComponent, mime: mime)
+    }
+
+    private func toggleRecording() {
+        mediaError = ""
+        if recording {
+            recording = false
+            if let result = recorder.stop() {
+                sendMedia(kind: "voice", data: result.data, name: "Voice note.m4a", mime: "audio/mp4", durationMs: result.durationMs)
+            } else {
+                mediaError = "The voice note could not be saved. Allow the microphone for Good Palantir in Settings."
+            }
+            return
+        }
+        if recorder.start() {
+            recording = true
+            recordSeconds = 0
+        } else {
+            mediaError = "Allow the microphone to record a voice note."
+        }
+    }
+}
+
+// MARK: - Messenger pieces
+
+/// Where the profile page opens from: a person, or a group/room's member list.
+struct GoodProfileTarget: Identifiable {
+    let id = UUID()
+    let person: GoodPerson?
+    let personId: String
+    let name: String
+    let emoji: String
+    let handle: String
+    let presence: String
+    let tagline: String
+    let bio: String
+    let conversationId: String
+    let isGroup: Bool
+    var members: [GoodPerson] = []
+}
+
+struct GoodProfileSheet: View {
+    let target: GoodProfileTarget
+    let myName: String
+    let myEmoji: String
+    let messages: [GoodMessage]
+    let onMessage: () -> Void
+    let onOpenProfile: () -> Void
+    let onClose: () -> Void
+    @State private var lightbox: String?
+
+    private var media: [GoodMessage] {
+        messages.filter { $0.mediaKind == "image" && !($0.mediaUrl ?? "").isEmpty }
+    }
+
+    var body: some View {
+        ZStack {
+            GoodStyle.bg.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        GoodMark()
+                        Text(target.person == nil ? "Room details" : "Profile")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(GoodStyle.ink)
+                        Spacer(minLength: 6)
+                        GoodBarButton(symbol: "xmark", label: "Close profile") { onClose() }
+                    }
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 14) {
+                            GoodAvatar(emoji: target.emoji, size: 74, presence: target.presence)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(target.name)
+                                    .font(.system(size: 24, weight: .bold))
+                                    .foregroundStyle(GoodStyle.ink)
+                                if !target.handle.isEmpty {
+                                    Text("@\(target.handle)")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(GoodStyle.dim)
+                                }
+                                if !target.presence.isEmpty {
+                                    HStack(spacing: 5) {
+                                        Circle().fill(goodPresenceColor(target.presence)).frame(width: 7, height: 7)
+                                        Text(goodPresenceLabel(target.presence))
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(GoodStyle.dim)
+                                    }
+                                }
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        if !target.tagline.isEmpty {
+                            Text(target.tagline)
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(GoodStyle.ink)
+                                .lineSpacing(3)
+                        }
+                        if !target.bio.isEmpty {
+                            Text(target.bio)
+                                .font(.system(size: 14))
+                                .foregroundStyle(GoodStyle.ink)
+                                .lineSpacing(3)
+                        }
+                        if target.isGroup {
+                            Text("Members")
+                                .font(.system(size: 11, weight: .heavy))
+                                .tracking(0.8)
+                                .foregroundStyle(GoodStyle.dim)
+                            ForEach(target.members) { member in
+                                HStack(spacing: 10) {
+                                    GoodAvatar(emoji: member.emoji, size: 36, presence: member.presence)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(member.displayName)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(GoodStyle.ink)
+                                        if !member.handle.isEmpty {
+                                            Text("@\(member.handle)")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(GoodStyle.dim)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            if target.person != nil {
+                                GoodPrimaryButton(title: "Message", symbol: "message.fill") { onMessage() }
+                                GoodSecondaryButton(title: "Open profile", symbol: "person.crop.circle") { onOpenProfile() }
+                            } else {
+                                GoodSecondaryButton(title: "Close", symbol: "xmark") { onClose() }
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(GoodStyle.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
+                    if target.conversationId == "dm" || !target.isGroup {
+                        Text("Media in this chat")
+                            .font(.system(size: 11, weight: .heavy))
+                            .tracking(0.8)
+                            .foregroundStyle(GoodStyle.dim)
+                        if media.isEmpty {
+                            GoodEmptyLine(text: "No photos have been shared in this chat yet.")
+                        } else {
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                                ForEach(media) { message in
+                                    Button {
+                                        lightbox = message.mediaUrl
+                                    } label: {
+                                        AsyncImage(url: URL(string: message.mediaUrl ?? "")) { phase in
+                                            switch phase {
+                                            case .success(let image): image.resizable().scaledToFill()
+                                            default: GoodStyle.card2
+                                            }
+                                        }
+                                        .frame(height: 92)
+                                        .frame(maxWidth: .infinity)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+                .padding(.bottom, 28)
+            }
+        }
+        .sheet(isPresented: Binding(get: { lightbox != nil }, set: { if !$0 { lightbox = nil } })) {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let raw = lightbox, let url = URL(string: raw) {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFit()
+                    } placeholder: {
+                        GoodLoadingBar(text: "Loading photo", compact: true).frame(maxWidth: 160)
+                    }
+                }
+                VStack {
+                    HStack {
+                        Spacer()
+                        GoodDoneButton(title: "Done") { lightbox = nil }
+                    }
+                    Spacer()
+                }
+                .padding(12)
+            }
+            .preferredColorScheme(.dark)
+        }
+    }
+}
+
+private extension View {
+    func presentedColorScheme() -> some View {
+        preferredColorScheme(GoodLayoutPrefs.shared.theme == "light" ? .light : .dark)
+    }
 }
 
 private struct GoodBubbleRow: View {
     let message: GoodMessage
+    let conversation: GoodConversation
+    let myUid: String
     let showStamp: Bool
+    let readReceipts: Bool
+    let onReact: (String) -> Void
+    let onProfile: () -> Void
+    @State private var playing = false
+
+    private let quickReactions = ["👍", "❤️", "😂", "😮", "😢"]
+    private var showSender: Bool { !message.mine && !conversation.isDirect }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -2342,22 +3210,26 @@ private struct GoodBubbleRow: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 6)
             }
-            HStack {
-                if message.mine { Spacer(minLength: 56) }
-                VStack(alignment: message.mine ? .trailing : .leading, spacing: 5) {
-                    if let raw = message.mediaUrl, let url = URL(string: raw) {
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image.resizable().scaledToFill()
-                            default:
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .fill(GoodStyle.card2)
-                                    .frame(width: 200, height: 150)
-                            }
+            HStack(alignment: .top, spacing: 8) {
+                if message.mine { Spacer(minLength: 48) }
+                if showSender {
+                    Button { onProfile() } label: {
+                        GoodAvatar(emoji: message.senderEmoji, size: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(message.senderName)'s profile")
+                }
+                VStack(alignment: message.mine ? .trailing : .leading, spacing: 4) {
+                    if showSender {
+                        Button { onProfile() } label: {
+                            Text(message.senderName)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(GoodStyle.blue)
                         }
-                        .frame(maxWidth: 220, maxHeight: 180)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .buttonStyle(.plain)
+                    }
+                    if message.hasMedia {
+                        mediaView
                     }
                     if !message.itemTitle.isEmpty {
                         HStack(spacing: 6) {
@@ -2373,10 +3245,7 @@ private struct GoodBubbleRow: View {
                         .padding(.vertical, 8)
                         .background(GoodStyle.card)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(GoodStyle.line, lineWidth: 1)
-                        )
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                     }
                     if !message.body.isEmpty {
                         Text(message.body)
@@ -2386,11 +3255,7 @@ private struct GoodBubbleRow: View {
                             .padding(.vertical, 10)
                             .background(
                                 message.mine
-                                    ? AnyShapeStyle(LinearGradient(
-                                        colors: [Color(gpHex: 0x2F86FF), Color(gpHex: 0x1D5FE0)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                      ))
+                                    ? AnyShapeStyle(LinearGradient(colors: [GoodStyle.blue, GoodStyle.blueDeep], startPoint: .top, endPoint: .bottom))
                                     : AnyShapeStyle(GoodStyle.card2)
                             )
                             .clipShape(UnevenRoundedRectangle(
@@ -2403,8 +3268,429 @@ private struct GoodBubbleRow: View {
                                 style: .continuous
                             ))
                     }
+                    if !message.reactions.isEmpty {
+                        HStack(spacing: 5) {
+                            ForEach(message.reactions) { reaction in
+                                Button {
+                                    onReact(reaction.emoji)
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text(reaction.emoji).font(.system(size: 13))
+                                        if reaction.count > 1 {
+                                            Text("\(reaction.count)")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundStyle(reaction.mine ? GoodStyle.blue : GoodStyle.dim)
+                                        }
+                                    }
+                                    .padding(.horizontal, 7)
+                                    .frame(minHeight: 26)
+                                    .background(reaction.mine ? GoodStyle.blue.opacity(0.16) : GoodStyle.card)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().strokeBorder(reaction.mine ? GoodStyle.blue : GoodStyle.line, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(reaction.emoji) \(reaction.count)")
+                            }
+                        }
+                    }
+                    if message.mine && readReceipts && !conversation.isRoom && !conversation.isGroup {
+                        Text(readLabel)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(GoodStyle.dim)
+                    }
                 }
-                if !message.mine { Spacer(minLength: 56) }
+                if !message.mine { Spacer(minLength: 48) }
+            }
+            .contextMenu {
+                ForEach(quickReactions, id: \.self) { emoji in
+                    Button {
+                        onReact(emoji)
+                    } label: {
+                        Text("React \(emoji)")
+                    }
+                }
+            }
+        }
+    }
+
+    private var readLabel: String {
+        guard let created = message.createdMs else { return "Sent" }
+        let otherReads = conversation.readAtMs.filter { $0.key != myUid }.values
+        return otherReads.contains(where: { $0 >= created }) ? "Read" : "Sent"
+    }
+
+    @ViewBuilder
+    private var mediaView: some View {
+        if message.mediaKind == "image", let raw = message.mediaUrl, let url = URL(string: raw) {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image): image.resizable().scaledToFill()
+                default:
+                    ZStack {
+                        GoodStyle.card2
+                        GoodLoadingBar(text: "Loading photo", compact: true).frame(maxWidth: 120)
+                    }
+                }
+            }
+            .frame(maxWidth: 220, maxHeight: 190)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        } else if message.mediaKind == "voice" {
+            HStack(spacing: 8) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(message.mine ? .white : GoodStyle.blue)
+                Text(voiceLabel)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(message.mine ? .white : GoodStyle.ink)
+                Spacer(minLength: 4)
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(message.mine ? .white : GoodStyle.blue)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 220)
+            .background(message.mine ? AnyShapeStyle(GoodStyle.blue) : AnyShapeStyle(GoodStyle.card2))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .onTapGesture {
+                if let raw = message.mediaUrl, let url = URL(string: raw) {
+                    GoodLinks.open(raw)
+                    _ = url
+                }
+            }
+            .accessibilityLabel("Voice note \(voiceLabel)")
+        } else if let raw = message.mediaUrl {
+            Button {
+                GoodLinks.open(raw)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(GoodStyle.blue)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(message.mediaName.isEmpty ? "Attachment" : message.mediaName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(GoodStyle.ink)
+                            .lineLimit(1)
+                        if let size = message.mediaSize, size > 0 {
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                                .font(.system(size: 11))
+                                .foregroundStyle(GoodStyle.dim)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(GoodStyle.dim)
+                }
+                .padding(10)
+                .frame(maxWidth: 240)
+                .background(GoodStyle.card)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var voiceLabel: String {
+        let seconds = max(0, Int((message.mediaDurationMs ?? 0) / 1000))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+/// Voice note recorder: writes an M4A to the temporary folder and hands back
+/// its data and length when stopped.
+final class GoodVoiceRecorder: NSObject, AVAudioRecorderDelegate {
+    private var recorder: AVAudioRecorder?
+    private var url: URL?
+    private var startedAt: Date?
+
+    var elapsed: Double {
+        guard let startedAt else { return 0 }
+        return max(0, Date().timeIntervalSince(startedAt))
+    }
+
+    func start() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try session.setActive(true)
+        } catch {
+            return false
+        }
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent("good-voice-\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 22050,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+        ]
+        do {
+            let next = try AVAudioRecorder(url: target, settings: settings)
+            next.delegate = self
+            next.prepareToRecord()
+            guard next.record() else { return false }
+            recorder = next
+            url = target
+            startedAt = Date()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func stop() -> (data: Data, durationMs: Double)? {
+        guard let recorder, let url else { return nil }
+        let seconds = elapsed
+        recorder.stop()
+        self.recorder = nil
+        self.url = nil
+        startedAt = nil
+        let data = (try? Data(contentsOf: url)) ?? Data()
+        try? FileManager.default.removeItem(at: url)
+        guard !data.isEmpty else { return nil }
+        return (data, seconds * 1000)
+    }
+}
+
+struct GoodNewGroupSheet: View {
+    @ObservedObject var store: GoodMessengerStore
+    let onClose: () -> Void
+    @State private var name = ""
+    @State private var emoji = "👥"
+    @State private var query = ""
+    @State private var picked: [String: GoodPerson] = [:]
+
+    private var canCreate: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !picked.isEmpty
+    }
+
+    var body: some View {
+        ZStack {
+            GoodStyle.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    GoodMark()
+                    Text("New group chat")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(GoodStyle.ink)
+                    Spacer(minLength: 6)
+                    GoodDoneButton(title: "Cancel", action: onClose)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            TextField("Emoji", text: $emoji)
+                                .textFieldStyle(.plain)
+                                .multilineTextAlignment(.center)
+                                .font(.system(size: 22))
+                                .frame(width: 50, height: 46)
+                                .background(GoodStyle.card2)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            TextField("Group name", text: $name)
+                                .goodFieldChrome()
+                        }
+                        Text("People (\(picked.count) picked)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GoodStyle.dim)
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(GoodStyle.dim)
+                            TextField("Search people by name or handle", text: $query)
+                                .textFieldStyle(.plain)
+                                .foregroundStyle(GoodStyle.ink)
+                                .tint(GoodStyle.blue)
+                                .autocorrectionDisabled()
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 42)
+                        .background(GoodStyle.card2)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        if store.data.searching {
+                            GoodLoadingBar(text: "Looking for people", compact: true)
+                                .frame(maxWidth: 220)
+                        }
+                        ForEach(store.data.people) { person in
+                            let on = picked[person.id] != nil
+                            Button {
+                                if on { picked.removeValue(forKey: person.id) } else { picked[person.id] = person }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    GoodAvatar(emoji: person.emoji, size: 38, presence: person.presence)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(person.displayName)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(GoodStyle.ink)
+                                        if !person.handle.isEmpty {
+                                            Text("@\(person.handle)")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(GoodStyle.dim)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 20))
+                                        .foregroundStyle(on ? GoodStyle.blue : GoodStyle.dim)
+                                }
+                                .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        GoodPrimaryButton(title: "Create group", symbol: "person.2.fill") {
+                            let members = picked.values.map { $0.payload }
+                            store.send([
+                                "type": "createGroup",
+                                "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+                                "emoji": emoji.isEmpty ? "👥" : emoji,
+                                "members": members,
+                            ])
+                            onClose()
+                        }
+                        .disabled(!canCreate)
+                        .opacity(canCreate ? 1 : 0.55)
+                    }
+                    .padding(16)
+                }
+            }
+        }
+        .task(id: query) {
+            let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty {
+                DispatchQueue.main.async { store.send(["type": "clearPeople"]) }
+                return
+            }
+            try? await Task.sleep(nanoseconds: 260_000_000)
+            if Task.isCancelled { return }
+            DispatchQueue.main.async { store.send(["type": "searchPeople", "query": text]) }
+        }
+        .onDisappear {
+            store.send(["type": "clearPeople"])
+        }
+    }
+}
+
+struct GoodNewRoomSheet: View {
+    @ObservedObject var store: GoodMessengerStore
+    let onClose: () -> Void
+    @State private var name = ""
+    @State private var description = ""
+    @State private var emoji = "🌐"
+
+    private var canCreate: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        ZStack {
+            GoodStyle.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    GoodMark()
+                    Text("New public room")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(GoodStyle.ink)
+                    Spacer(minLength: 6)
+                    GoodDoneButton(title: "Cancel", action: onClose)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Anyone can read a public room. Signing in lets people post in it.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(GoodStyle.dim)
+                            .lineSpacing(2)
+                        HStack(spacing: 8) {
+                            TextField("Emoji", text: $emoji)
+                                .textFieldStyle(.plain)
+                                .multilineTextAlignment(.center)
+                                .font(.system(size: 22))
+                                .frame(width: 50, height: 46)
+                                .background(GoodStyle.card2)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            TextField("Room name", text: $name)
+                                .goodFieldChrome()
+                        }
+                        TextField("What is this room about", text: $description, axis: .vertical)
+                            .lineLimit(2...4)
+                            .goodFieldChrome()
+                        GoodPrimaryButton(title: "Create public room", symbol: "globe") {
+                            store.send([
+                                "type": "createRoom",
+                                "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+                                "description": description.trimmingCharacters(in: .whitespacesAndNewlines),
+                                "emoji": emoji.isEmpty ? "🌐" : emoji,
+                            ])
+                            onClose()
+                        }
+                        .disabled(!canCreate)
+                        .opacity(canCreate ? 1 : 0.55)
+                    }
+                    .padding(16)
+                }
+            }
+        }
+    }
+}
+
+struct GoodMessageSettingsSheet: View {
+    @Binding var readReceipts: Bool
+    @Binding var typingOn: Bool
+    @Binding var mediaAuto: Bool
+    @State private var saved = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            GoodStyle.bg.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Message settings")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(GoodStyle.ink)
+                    Toggle(isOn: $readReceipts) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Read receipts")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(GoodStyle.ink)
+                            Text("Show Read under your messages once the other person has opened the chat.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(GoodStyle.dim)
+                        }
+                    }
+                    .tint(GoodStyle.blue)
+                    Toggle(isOn: $typingOn) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Typing indicators")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(GoodStyle.ink)
+                            Text("Let the other people in the chat see when you are typing.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(GoodStyle.dim)
+                        }
+                    }
+                    .tint(GoodStyle.blue)
+                    Toggle(isOn: $mediaAuto) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Load photos in chats")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(GoodStyle.ink)
+                            Text("Photos and voice notes stay in the chat. Turn off to open them only when tapped.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(GoodStyle.dim)
+                        }
+                    }
+                    .tint(GoodStyle.blue)
+                    Text("Photos, files and voice notes are kept for the chat like any message; disappearing timers still apply. Settings are kept on this iPhone.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(GoodStyle.dim)
+                        .lineSpacing(2)
+                    GoodPrimaryButton(title: "Done", symbol: "checkmark") { dismiss() }
+                }
+                .padding(18)
             }
         }
     }

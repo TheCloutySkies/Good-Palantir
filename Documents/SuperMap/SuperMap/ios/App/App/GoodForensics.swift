@@ -473,7 +473,8 @@ struct GoodForensicsRoot: View {
                             .resizable()
                             .scaledToFit()
                     } else if busy {
-                        ProgressView().tint(GoodStyle.blue)
+                        GoodLoadingBar(text: "Running this tool", compact: true)
+                            .frame(maxWidth: 200)
                     } else {
                         Text("Nothing to show for this tool yet.")
                             .font(.system(size: 13))

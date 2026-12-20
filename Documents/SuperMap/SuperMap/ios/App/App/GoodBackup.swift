@@ -48,6 +48,9 @@ enum GoodBackup {
         "goodpalantir.customize.step.v1",
         "goodpalantir.customize.seen.v1",
         "goodpalantir.alerts.on",
+        "goodpalantir.native.accent.v1",
+        "goodpalantir.localAlerts.on",
+        "goodpalantir.thielbot.web.v1",
     ]
 
     static func defaultFilename(date: Date = Date()) -> String {
@@ -148,6 +151,7 @@ enum GoodBackup {
             "layout": GoodLayoutPrefs.shared.exportLayout(),
             "thielBot": ThielBotHistory.shared.exportAll(),
             "prefs": nativePrefs(),
+            "offlineAreas": GoodOfflineStore.shared.exportAreas(),
             "web": web,
         ]
         payload["createdAt"] = created
@@ -174,13 +178,14 @@ enum GoodBackup {
             _ = GoodLayoutPrefs.shared.applyLayout(layout)
         }
         let chats = ThielBotHistory.shared.importAll(object["thielBot"] ?? [])
+        GoodOfflineStore.shared.importAreas(object["offlineAreas"])
         if let prefs = object["prefs"] as? [String: Any] {
             applyNativePrefs(prefs)
         }
         let web = (object["web"] as? [String: Any]) ?? [:]
         await restoreWeb(web)
         GoodPhonePlugin.shared?.syncCustomizationToWeb()
-        GoodThemeApplier.apply(theme: GoodLayoutPrefs.shared.theme)
+        GoodThemeApplier.apply(theme: GoodLayoutPrefs.shared.theme, accent: GoodLayoutPrefs.shared.accent)
         let summary = GoodBackupSummary(
             chats: chats.threads,
             messages: chats.messages,

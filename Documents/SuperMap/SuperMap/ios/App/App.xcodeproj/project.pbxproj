@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A1B2C3D4E5F60718293A4B5C /* GoodOffline.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F60718293A4B5C6D /* GoodOffline.swift */; };
 		4651BA10327EC44429C82659 /* GoodBatman.swift in Sources */ = {isa = PBXBuildFile; fileRef = B39E4D722683A4BBF6EA40F9 /* GoodBatman.swift */; };
 		A4BFC9F8E7A76C7954D330BF /* GoodSpotlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = 980A05C11CE312013E88DFDB /* GoodSpotlight.swift */; };
 		976D5C9A898221ADD87FCE85 /* GoodBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F10D44E46D6C6639B07DC2D /* GoodBackup.swift */; };
@@ -45,6 +46,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B2C3D4E5F60718293A4B5C6D /* GoodOffline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoodOffline.swift; sourceTree = "<group>"; };
 		B39E4D722683A4BBF6EA40F9 /* GoodBatman.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoodBatman.swift; sourceTree = "<group>"; };
 		980A05C11CE312013E88DFDB /* GoodSpotlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoodSpotlight.swift; sourceTree = "<group>"; };
 		3F10D44E46D6C6639B07DC2D /* GoodBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoodBackup.swift; sourceTree = "<group>"; };
@@ -131,6 +133,7 @@
 				B50B29D2979255C292E7CF4A /* GoodPhoneViews.swift */,
 				972A7E1431B4A1C88CB52DD8 /* GoodBrowser.swift */,
 				BFD6A9AAC00468C74819F867 /* GoodCustomize.swift */,
+				B2C3D4E5F60718293A4B5C6D /* GoodOffline.swift */,
 				E30CA529F24B983F93DDD141 /* GoodDesign.swift */,
 				D3909B7724C451E584BEC5B0 /* ThielBotEngine.swift */,
 				55B643A38603C27A610314BB /* ThielBotIntents.swift */,
@@ -246,6 +249,7 @@
 				FE01354ABFEB68458322E654 /* GoodPhoneViews.swift in Sources */,
 				C306AF6E2EE6897E17C3CF83 /* GoodBrowser.swift in Sources */,
 				94EDA1636FF333725961A5F7 /* GoodCustomize.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* GoodOffline.swift in Sources */,
 				3ED2BBD11C98EC3718DAF37D /* GoodDesign.swift in Sources */,
 				90AFA81D721540968E51271A /* ThielBotEngine.swift in Sources */,
 				0DC6D8DF295086A59B82FAF4 /* ThielBotIntents.swift in Sources */,

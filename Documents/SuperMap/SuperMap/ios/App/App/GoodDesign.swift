@@ -95,6 +95,7 @@ final class GoodLayoutPrefs: ObservableObject {
     @Published private(set) var hiddenCards: Set<String>
     @Published private(set) var theme: String
     @Published private(set) var textSize: String
+    @Published private(set) var accent: String
     @Published private(set) var customizeSeen: Bool
     @Published private(set) var syncToAccount: Bool
 
@@ -104,6 +105,7 @@ final class GoodLayoutPrefs: ObservableObject {
     private let hiddenKey = "goodpalantir.native.hiddenCards.v1"
     private let themeKey = "goodpalantir.native.theme.v1"
     private let textSizeKey = "goodpalantir.native.textSize.v1"
+    private let accentKey = GoodAccent.key
     private let seenKey = "goodpalantir.customize.seen.v1"
     private let syncKey = "goodpalantir.native.syncCustomization.v1"
 
@@ -121,6 +123,7 @@ final class GoodLayoutPrefs: ObservableObject {
         hiddenCards = Self.sanitizeHidden(storedHidden, cards: cleanCards)
         theme = storedTheme == "light" ? "light" : "dark"
         textSize = ["small", "normal", "large"].contains(storedSize) ? storedSize : "normal"
+        accent = GoodAccent.normalize(defaults.string(forKey: accentKey))
         customizeSeen = storedSeen
         syncToAccount = storedSync
     }
@@ -164,6 +167,7 @@ final class GoodLayoutPrefs: ObservableObject {
         defaults.set(Array(hiddenCards), forKey: hiddenKey)
         defaults.set(theme, forKey: themeKey)
         defaults.set(textSize, forKey: textSizeKey)
+        defaults.set(accent, forKey: accentKey)
         defaults.set(customizeSeen, forKey: seenKey)
         defaults.set(syncToAccount, forKey: syncKey)
     }
@@ -270,7 +274,8 @@ final class GoodLayoutPrefs: ObservableObject {
         guard value != theme else { return }
         theme = value
         save()
-        GoodThemeApplier.apply(theme: value)
+        GoodThemeApplier.apply(theme: value, accent: accent)
+        GoodPhonePlugin.shared?.notifyLayoutChange()
     }
 
     func toggleTheme() -> String {
@@ -284,6 +289,7 @@ final class GoodLayoutPrefs: ObservableObject {
         guard value != textSize else { return }
         textSize = value
         save()
+        GoodPhonePlugin.shared?.notifyLayoutChange()
     }
 
     var dynamicTypeSize: DynamicTypeSize {
@@ -292,6 +298,18 @@ final class GoodLayoutPrefs: ObservableObject {
         case "large": return .xLarge
         default: return .large
         }
+    }
+
+    var accentColor: Color {
+        GoodAccent.color(accent)
+    }
+
+    func setAccent(_ next: String) {
+        let value = GoodAccent.normalize(next)
+        guard value != accent else { return }
+        accent = value
+        save()
+        GoodPhonePlugin.shared?.notifyLayoutChange()
     }
 
     // MARK: First run and sync
@@ -320,6 +338,7 @@ final class GoodLayoutPrefs: ObservableObject {
             "hiddenCards": Array(hiddenCards),
             "theme": theme,
             "textSize": textSize,
+            "accent": accent,
         ]
     }
 
@@ -341,10 +360,14 @@ final class GoodLayoutPrefs: ObservableObject {
         }
         if let incomingTheme = raw["theme"] as? String {
             let next = incomingTheme == "light" ? "light" : "dark"
-            if next != theme { theme = next; save(); GoodThemeApplier.apply(theme: next); return true }
+            if next != theme { theme = next; save(); GoodThemeApplier.apply(theme: next, accent: accent); return true }
         }
         if let incomingSize = raw["textSize"] as? String, ["small", "normal", "large"].contains(incomingSize) {
-            if incomingSize != textSize { textSize = incomingSize; changed = true }
+            if let incomingAccent = raw["accent"] as? String {
+            let next = GoodAccent.normalize(incomingAccent)
+            if next != accent { accent = next; changed = true }
+        }
+        if incomingSize != textSize { textSize = incomingSize; changed = true }
         }
         if changed { save() }
         return changed
@@ -354,13 +377,15 @@ final class GoodLayoutPrefs: ObservableObject {
 /// Applies the phone's face to every window, so UIKit surfaces (the browser
 /// sheet, the web view) follow the same light or dark choice as SwiftUI.
 enum GoodThemeApplier {
-    static func apply(theme: String) {
+    static func apply(theme: String, accent: String = GoodAccent.currentHex()) {
         let style: UIUserInterfaceStyle = theme == "light" ? .light : .dark
+        let tint = GoodAccent.uiColor(accent)
         DispatchQueue.main.async {
             for scene in UIApplication.shared.connectedScenes {
                 guard let windowScene = scene as? UIWindowScene else { continue }
                 for window in windowScene.windows {
                     window.overrideUserInterfaceStyle = style
+                    window.tintColor = tint
                 }
             }
         }
@@ -380,7 +405,7 @@ struct GoodThemeHost<Content: View>: View {
         content
             .preferredColorScheme(prefs.theme == "light" ? .light : .dark)
             .dynamicTypeSize(prefs.dynamicTypeSize)
-            .tint(GoodStyle.blue)
+            .tint(prefs.accentColor)
     }
 }
 

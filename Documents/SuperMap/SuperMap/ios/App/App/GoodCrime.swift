@@ -426,7 +426,10 @@ struct GoodCrimeRoot: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if data.state == "loading" && data.metrics.isEmpty {
-                        ProgressView().tint(GoodStyle.blue).frame(maxWidth: .infinity).padding(.top, 30)
+                        GoodLoadingBar(text: "Reading the crime data")
+                            .frame(maxWidth: 280)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 30)
                     }
                     if !data.metrics.isEmpty {
                         GoodGroupCard {

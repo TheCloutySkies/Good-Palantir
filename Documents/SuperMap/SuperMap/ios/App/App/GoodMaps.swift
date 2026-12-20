@@ -1,6 +1,8 @@
 import SwiftUI
 import MapKit
 import CoreLocation
+import AVKit
+import AVFoundation
 
 // MARK: - Maps data
 
@@ -52,6 +54,7 @@ struct GoodMapWebcam: Identifiable, Equatable {
     let region: String
     let image: String
     let url: String
+    let stream: String
     let source: String
     let lat: Double
     let lon: Double
@@ -132,7 +135,7 @@ struct GoodMapsData: Equatable {
     var aircraftPhoto: GoodMapAircraftPhoto?
     var aircraftLines: [GoodMapAircraftLine] = []
     var aircraftBusy = false
-    var layersOn: [String] = ["aoi"]
+    var layersOn: [String] = []
     var mode = "community"
     var hazardsOn = false
     var signedIn = false
@@ -148,7 +151,7 @@ struct GoodMapsData: Equatable {
         var data = GoodMapsData()
         data.mode = gpString(raw["mode"]).isEmpty ? "community" : gpString(raw["mode"])
         let layers = (raw["layersOn"] as? [Any] ?? []).map { gpString($0) }.filter { !$0.isEmpty }
-        data.layersOn = layers.isEmpty ? ["aoi"] : layers
+        data.layersOn = layers
         data.features = (raw["features"] as? [[String: Any]] ?? []).compactMap { row in
             let id = gpString(row["id"])
             let kind = gpString(row["kind"])
@@ -253,6 +256,7 @@ struct GoodMapsData: Equatable {
                 region: gpString(row["region"]),
                 image: gpString(row["image"]),
                 url: gpString(row["url"]),
+                stream: gpString(row["stream"]),
                 source: gpString(row["source"]),
                 lat: lat,
                 lon: lon
@@ -344,7 +348,7 @@ private enum GoodMapMode: Int {
 struct GoodMapsRoot: View {
     @ObservedObject var store: GoodMapsStore
     @AppStorage("goodpalantir.maps.type.v1") private var savedType = 0
-    @AppStorage("goodpalantir.maps.layers.v1") private var savedLayers = "aoi,aircraft"
+    @AppStorage("goodpalantir.maps.layers.v1") private var savedLayers = ""
     @State private var mode: GoodMapMode = .community
     @State private var flockRecenter = 0
     @State private var mapType = 0
@@ -371,7 +375,9 @@ struct GoodMapsRoot: View {
     @State private var pinDraftTitle = ""
     @State private var pinDraftSummary = ""
     @State private var pinDraftCategory = ""
-    @State private var layersOn: Set<String> = ["aoi", "aircraft"]
+    @State private var layersOn: Set<String> = []
+    @State private var offlineItems: [GoodOfflineMapItem] = []
+    @ObservedObject private var offline = GoodOfflineStore.shared
     @State private var selectedFeature: GoodMapFeature?
     @State private var selectedAircraft: GoodMapAircraft?
     @State private var testAircraftDone = false
@@ -386,6 +392,7 @@ struct GoodMapsRoot: View {
         ("aircraft", "Military aircraft", "Live military aircraft"),
         ("x", "X posts", "Posts that carry a place"),
         ("news", "News", "News and reports that carry a place"),
+        ("offline", "Offline areas", "Records saved for your offline areas"),
     ]
 
     private var data: GoodMapsData { store.data }
@@ -489,7 +496,8 @@ struct GoodMapsRoot: View {
             // The phone remembers which layers were on, so an aircraft layer
             // does not have to be turned on again at every launch.
             let saved = Set(savedLayers.split(separator: ",").map(String.init))
-            layersOn = saved.isEmpty ? ["aoi"] : saved
+            layersOn = saved
+            if layersOn.contains("offline") { offlineItems = offline.mapItems() }
             store.send(["type": "layers", "on": Array(layersOn)])
             // A print request can arrive before this page's first render, when
             // onChange has nothing to compare it with yet.
@@ -509,8 +517,11 @@ struct GoodMapsRoot: View {
             if next > 0 { showPrint = true }
         }
         .onChange(of: store.data.layersOn) { next in
-            let wanted = Set(next.isEmpty ? ["aoi"] : next)
-            if wanted != layersOn { layersOn = wanted }
+            let wanted = Set(next)
+            if wanted != layersOn {
+                layersOn = wanted
+                if wanted.contains("offline") { offlineItems = offline.mapItems() }
+            }
         }
         .onChange(of: store.data.aircraft) { _, rows in
             // Test hook: `-aircraftSelect` opens the first aircraft that has a
@@ -690,6 +701,35 @@ struct GoodMapsRoot: View {
                             MapPolygon(coordinates: ring.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) })
                                 .foregroundStyle(layerColor(feature.layer).opacity(0.22))
                                 .stroke(layerColor(feature.layer), lineWidth: 1.5)
+                        }
+                    }
+                }
+                if layersOn.contains("offline") {
+                    ForEach(offline.areas) { area in
+                        MapCircle(center: CLLocationCoordinate2D(latitude: area.lat, longitude: area.lon), radius: area.radiusMiles * 1609.34)
+                            .foregroundStyle(GoodStyle.amber.opacity(0.08))
+                            .stroke(GoodStyle.amber, lineWidth: 1.5)
+                    }
+                    ForEach(offlineItems.filter { $0.kind == "point" }) { item in
+                        Annotation(item.title, coordinate: CLLocationCoordinate2D(latitude: item.lat, longitude: item.lon)) {
+                            Button {
+                                if !item.link.isEmpty { GoodLinks.open(item.link) }
+                            } label: {
+                                Circle()
+                                    .fill(GoodStyle.amber)
+                                    .frame(width: 12, height: 12)
+                                    .overlay(Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    ForEach(offlineItems.filter { $0.kind == "line" }) { item in
+                        ForEach(Array(item.rings.enumerated()), id: \.offset) { _, flat in
+                            let pairs = stride(from: 0, to: flat.count - 1, by: 2).map { [flat[$0], flat[$0 + 1]] }
+                            if pairs.count >= 2 {
+                                MapPolyline(coordinates: pairs.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) })
+                                    .stroke(GoodStyle.amber, lineWidth: 2)
+                            }
                         }
                     }
                 }
@@ -972,6 +1012,7 @@ struct GoodMapsRoot: View {
                                     var next = layersOn
                                     if on { next.insert(row.key) } else { next.remove(row.key) }
                                     layersOn = next
+                                    if on && row.key == "offline" { offlineItems = offline.mapItems() }
                                     let keys = allLayers.map(\.key).filter { next.contains($0) }
                                     savedLayers = keys.joined(separator: ",")
                                     store.send(["type": "layers", "on": keys])
@@ -1006,6 +1047,13 @@ struct GoodMapsRoot: View {
                     GoodSecondaryButton(title: "Clear saved areas", symbol: "trash") {
                         store.send(["type": "clearAoi"])
                     }
+                }
+                GoodOfflineQuickButton(offline: offline, region: region)
+                if !offline.areas.isEmpty {
+                    Text("\(offline.areas.count) offline area\(offline.areas.count == 1 ? "" : "s") saved on this iPhone. Turn on the Offline areas layer to draw them.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(GoodStyle.dim)
+                        .lineSpacing(2)
                 }
                 Text("Flock cameras and Live Webcams are chosen in the map switcher. The ship layer draws from vector tiles on the web map.")
                     .font(.system(size: 12))
@@ -1195,7 +1243,8 @@ struct GoodMapsRoot: View {
                     AsyncImage(url: url) { image in
                         image.resizable().scaledToFit()
                     } placeholder: {
-                        ProgressView().tint(GoodStyle.blue)
+                        GoodLoadingBar(text: "Loading camera image", compact: true)
+                            .frame(maxWidth: 160)
                     }
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1253,7 +1302,8 @@ struct GoodMapsRoot: View {
                         AsyncImage(url: url) { image in
                             image.resizable().scaledToFit()
                         } placeholder: {
-                            ProgressView().tint(GoodStyle.blue)
+                            GoodLoadingBar(text: "Loading webcam", compact: true)
+                                .frame(maxWidth: 160)
                         }
                         .frame(maxWidth: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1275,16 +1325,50 @@ struct GoodMapsRoot: View {
     private func webcamViewer(_ webcam: GoodMapWebcam) -> some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let url = URL(string: webcam.image) {
+            if !webcam.stream.isEmpty, let url = URL(string: webcam.stream) {
+                GoodStreamPlayer(url: url)
+                    .ignoresSafeArea()
+            } else if let url = URL(string: webcam.image) {
                 AsyncImage(url: url) { image in
                     image.resizable().scaledToFit()
                 } placeholder: {
-                    ProgressView().tint(.white)
+                    GoodLoadingBar(text: "Loading webcam", compact: true)
+                        .frame(maxWidth: 180)
                 }
+            } else {
+                Text("No image or stream came back for this camera.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.75))
             }
-            VStack {
-                HStack {
-                    Spacer()
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(webcam.name)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text([webcam.city, webcam.region, webcam.source].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    let sourceLink = webcam.url.isEmpty ? (webcam.stream.isEmpty ? webcam.image : webcam.stream) : webcam.url
+                    if !sourceLink.isEmpty {
+                        Button {
+                            GoodLinks.open(sourceLink)
+                        } label: {
+                            Text("Source")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 32)
+                                .background(.white.opacity(0.18))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open camera source page")
+                    }
                     GoodDoneButton(title: "Done") { fullWebcam = nil }
                 }
                 .padding(.horizontal, 12)
@@ -1293,6 +1377,50 @@ struct GoodMapsRoot: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+/// An in-app player for a webcam stream (MP4 or HLS), muted and looping.
+struct GoodStreamPlayer: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> PlayerView {
+        let view = PlayerView()
+        view.backgroundColor = .black
+        view.play(url: url)
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerView, context: Context) {
+        uiView.play(url: url)
+    }
+
+    final class PlayerView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        private var current: String = ""
+        private var player: AVPlayer?
+
+        func play(url: URL) {
+            guard current != url.absoluteString else { return }
+            current = url.absoluteString
+            let item = AVPlayerItem(url: url)
+            let next = AVPlayer(playerItem: item)
+            next.isMuted = true
+            next.actionAtItemEnd = .none
+            playerLayer.player = next
+            playerLayer.videoGravity = .resizeAspect
+            player = next
+            NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak next] _ in
+                next?.seek(to: .zero)
+                next?.play()
+            }
+            next.play()
+        }
     }
 }
 
@@ -1417,7 +1545,8 @@ private struct GoodAircraftSheet: View {
                     default:
                         ZStack {
                             GoodStyle.card2
-                            ProgressView().tint(GoodStyle.blue)
+                            GoodLoadingBar(text: "Loading photograph", compact: true)
+                                .frame(maxWidth: 160)
                         }
                     }
                 }
@@ -1454,7 +1583,8 @@ private struct GoodAircraftSheet: View {
         let hasRoute = data.aircraftLines.contains(where: { $0.kind == "current" })
         HStack(spacing: 8) {
             if data.aircraftBusy {
-                ProgressView().tint(GoodStyle.blue)
+                GoodLoadingBar(text: "Looking up the track and photograph", compact: true)
+                    .frame(maxWidth: 170)
                 Text("Looking up the track, route and photograph…")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(GoodStyle.dim)
