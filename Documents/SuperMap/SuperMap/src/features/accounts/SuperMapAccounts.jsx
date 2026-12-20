@@ -43,9 +43,11 @@ import { readVaultLock, setVaultUnlocked } from './vaultLock'
 import { accountHandle, accountNumber, personHandle, personNumber } from './accountIdentity'
 import { getModeVisibility, setModeVisibility } from './menuCatalog'
 import { deleteOwnedContent, subscribeConversations } from './socialData'
+import { ensureIdentity } from '../social/e2eeClient'
 import { loadPalIds, subscribePalIds } from './pals'
 import { syncAlbumVisibility } from '../social/socialApi'
 import PublicProfile from './PublicProfile'
+import SecureDropDialog from './SecureDropDialog'
 import './accounts.css'
 
 function getFirebase() {
@@ -411,10 +413,29 @@ export function AccountsProvider({ children }) {
     return subscribeConversations(user.uid, (rows) => {
       const count = rows.reduce((sum, row) => {
         if (row.box?.[user.uid] === 'deleted') return sum
+        // A muted chat keeps its messages but stays out of the badge total.
+        if (row.muted?.[user.uid]) return sum
         return sum + (Number(row.unread?.[user.uid]) || 0)
       }, 0)
       setUnread(count)
     })
+  }, [user?.uid])
+
+  // Every real account gets (or republishes) its E2EE identity key on sign-in.
+  useEffect(() => {
+    if (!user?.uid || user.anonymous === true) return undefined
+    let alive = true
+    ensureIdentity(user).then((identity) => {
+      if (!alive || !identity) return
+      setUser((current) => (
+        current && current.uid === user.uid
+          ? { ...current, e2eeKeyId: identity.keyId }
+          : current
+      ))
+    }).catch(() => {})
+    return () => { alive = false }
+    // The key belongs to the account id; profile refreshes do not mint a new one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.uid])
 
   useEffect(() => {
@@ -1100,6 +1121,7 @@ export function AccountsOverlay() {
         <AuthModal key={overlay} initialMode={overlay === 'auth:signup' ? 'signup' : 'signin'} />
       ) : null}
       {publicProfile ? <PublicProfile seed={publicProfile} onClose={closePublicProfile} /> : null}
+      <SecureDropDialog />
       <XpBalloon toast={toast} onClose={() => setToast(null)} />
     </>
   )

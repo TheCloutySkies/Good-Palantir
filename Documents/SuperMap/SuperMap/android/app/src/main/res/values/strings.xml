@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Good Palantir</string>
+    <string name="title_activity_main">Good Palantir</string>
+    <string name="package_name">org.cloutyskies.goodpalantir</string>
+    <string name="custom_url_scheme">org.cloutyskies.goodpalantir</string>
+</resources>

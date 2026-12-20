@@ -27,6 +27,7 @@ import {
   subscribeStatuses,
 } from './socialApi'
 import { AlbumPhotos } from './Albums'
+import ProfileEditor from './ProfileEditor'
 
 function Avatar({ profile, size = 48 }) {
   const url = String(profile?.photoURL || '')
@@ -50,151 +51,6 @@ function profileStyle(profile) {
     '--sp-ink': theme.ink,
   }
   return profile?.profileTheme === 'custom' ? { ...base, ...customThemeStyle(profile.customCss) } : base
-}
-
-function ProfileEditor({ profile, palsRows, viewer, showToast, onSave, onUploadPhoto, saving }) {
-  const [form, setForm] = useState(() => ({
-    displayName: profile.displayName || '',
-    emoji: profile.emoji || '◈',
-    mood: profile.mood || '',
-    headline: profile.headline || '',
-    aboutMe: profile.aboutMe || '',
-    interests: profile.interests || '',
-    music: profile.music || '',
-    photoURL: profile.photoURL || '',
-    profileTheme: profile.profileTheme || 'midnight',
-    customCss: profile.customCss || '',
-  }))
-  const [topFriends, setTopFriends] = useState(() => (Array.isArray(profile.topFriends) ? profile.topFriends : []))
-  const [uploading, setUploading] = useState(false)
-
-  function set(key, value) {
-    setForm((current) => ({ ...current, [key]: value }))
-  }
-
-  function toggleTop(friendUid) {
-    setTopFriends((current) => (
-      current.includes(friendUid)
-        ? current.filter((id) => id !== friendUid)
-        : (current.length >= 8 ? current : [...current, friendUid])
-    ))
-  }
-
-  async function uploadPhoto(event) {
-    const file = event.target.files?.[0]
-    if (!file) return
-    setUploading(true)
-    const result = await onUploadPhoto(file)
-    setUploading(false)
-    if (result?.ok) {
-      set('photoURL', result.photoURL || '')
-      showToast?.({ tone: 'success', message: 'Profile photo saved' })
-    } else {
-      showToast?.({ tone: 'danger', message: result?.error || 'Could not upload the photo' })
-    }
-  }
-
-  async function submit(event) {
-    event.preventDefault()
-    const result = await onSave({ ...form, topFriends })
-    if (!result?.ok) {
-      showToast?.({ tone: 'danger', message: result?.error || 'Could not save the profile' })
-    } else {
-      showToast?.({ tone: 'success', message: 'Profile saved' })
-    }
-  }
-
-  return (
-    <form className="sp-editor" onSubmit={submit}>
-      <h3>Edit your profile</h3>
-      <div className="sp-editor-grid">
-        <label>
-          Display name
-          <input value={form.displayName} maxLength={60} required onChange={(event) => set('displayName', event.target.value)} />
-        </label>
-        <label>
-          Status emoji
-          <input value={form.emoji} maxLength={8} onChange={(event) => set('emoji', event.target.value)} />
-        </label>
-        <label>
-          Mood
-          <input value={form.mood} maxLength={120} placeholder="e.g. listening to rain" onChange={(event) => set('mood', event.target.value)} />
-        </label>
-        <label>
-          Headline
-          <input value={form.headline} maxLength={120} placeholder="One line about you" onChange={(event) => set('headline', event.target.value)} />
-        </label>
-      </div>
-      <label>
-        About me
-        <textarea rows={4} value={form.aboutMe} maxLength={2000} onChange={(event) => set('aboutMe', event.target.value)} />
-      </label>
-      <label>
-        Interests
-        <textarea rows={2} value={form.interests} maxLength={1000} placeholder="maps, radio, night walks" onChange={(event) => set('interests', event.target.value)} />
-      </label>
-      <label>
-        Music
-        <textarea rows={2} value={form.music} maxLength={500} placeholder="Bands and albums you play" onChange={(event) => set('music', event.target.value)} />
-      </label>
-      <div className="sp-editor-grid">
-        <label>
-          Profile theme
-          <select value={form.profileTheme} onChange={(event) => set('profileTheme', event.target.value)}>
-            {SOCIAL_THEMES.map((theme) => (
-              <option key={theme.id} value={theme.id}>{theme.label}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Profile photo
-          <input type="file" accept="image/*" disabled={uploading} onChange={uploadPhoto} />
-        </label>
-      </div>
-      {form.photoURL ? (
-        <p className="sp-editor-note">
-          Photo set. <button type="button" className="sp-link-btn" onClick={() => set('photoURL', '')}>Remove photo</button>
-        </p>
-      ) : null}
-      {form.profileTheme === 'custom' ? (
-        <label>
-          Custom colors (CSS variables)
-          <textarea
-            rows={3}
-            value={form.customCss}
-            maxLength={4000}
-            placeholder="--sp-bg: #0c0b14; --sp-card: #17152a; --sp-accent: #a78bfa; --sp-ink: #ece9ff;"
-            onChange={(event) => set('customCss', event.target.value)}
-          />
-        </label>
-      ) : null}
-      <fieldset className="sp-top8-pick">
-        <legend>Top 8 ({topFriends.length}/8)</legend>
-        {palsRows.length === 0 ? (
-          <p className="sp-editor-note">Add pals first, then pick your Top 8 here.</p>
-        ) : (
-          <div className="sp-top8-list">
-            {palsRows.map((pal) => {
-              const picked = topFriends.includes(pal.uid)
-              return (
-                <label key={pal.uid} className={`sp-top8-option ${picked ? 'is-picked' : ''}`}>
-                  <input type="checkbox" checked={picked} onChange={() => toggleTop(pal.uid)} />
-                  <Avatar profile={pal} size={28} />
-                  <span>{personTitle(pal)}</span>
-                </label>
-              )
-            })}
-          </div>
-        )}
-      </fieldset>
-      <p className="sp-editor-note">
-        Saved as {personTitle(viewer)}. Profile text is public to signed-in accounts.
-      </p>
-      <div className="sp-actions">
-        <button type="submit" className="sp-btn sp-btn--primary" disabled={saving}>{saving ? 'Saving…' : 'Save profile'}</button>
-      </div>
-    </form>
-  )
 }
 
 export default function SocialProfile({
@@ -405,11 +261,8 @@ export default function SocialProfile({
           viewer={viewer}
           showToast={showToast}
           saving={saving}
-          onSave={async (patch) => {
-            const result = await onSave(patch)
-            if (result?.ok) setEditing(false)
-            return result
-          }}
+          onSave={(patch) => onSave(patch)}
+          onSaved={() => setEditing(false)}
           onUploadPhoto={async (file) => {
             if (!viewer?.uid) return { ok: false, error: 'Sign in first.' }
             return setProfilePhoto(viewer, file)
@@ -417,7 +270,7 @@ export default function SocialProfile({
         />
       ) : null}
 
-      {locked ? (
+      {editing ? null : locked ? (
         <section className="sp-section sp-locked">
           <h3>This profile is private</h3>
           <p>{viewer ? 'Its details, comments and albums open for pals only.' : 'Sign in and send a pal request to ask for access.'}</p>

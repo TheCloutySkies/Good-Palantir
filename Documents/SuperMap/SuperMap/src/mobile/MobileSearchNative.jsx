@@ -21,7 +21,7 @@ const SECTIONS = [
   { id: 'crime', title: 'Crime Data', subtitle: 'National, states, cities, map, offenders', path: '/crime', keywords: 'crime data states cities offenders' },
   { id: 'batman', title: 'Batman Mode', subtitle: 'Cases, records, reports', path: '/batman/investigate', keywords: 'batman cases records reports' },
   { id: 'thielbot', title: 'ThielBot', subtitle: 'Ask about the records', path: '/thielbot', keywords: 'thielbot ai ask chat' },
-  { id: 'bulletin', title: 'Bulletin', subtitle: 'Boards and threads', path: '/bulletin', keywords: 'bulletin board threads' },
+  { id: 'ppn', title: 'PPN', subtitle: 'Palantir Pals Network', path: '/ppn', keywords: 'ppn bulletin bulletin board threads pals' },
   { id: 'tools', title: 'Tools/Resources', subtitle: 'Tools and links', path: '/tools', keywords: 'tools resources links' },
   { id: 'handover', title: 'Handover', subtitle: 'Where the build stands', path: '/handover', keywords: 'handover notes' },
   { id: 'settings', title: 'Settings', subtitle: 'Account, vault, profile', path: '/settings', keywords: 'settings account vault profile privacy' },

@@ -157,8 +157,12 @@ export function pathFromMode(mode) {
       return '/batman/investigate'
     case APP_MODES.FEEDS:
       return '/news'
-    case APP_MODES.BULLETIN:
-      return '/bulletin'
+    case APP_MODES.PPN:
+      return '/ppn'
+    case APP_MODES.ALERTS:
+      return '/alerts'
+    case APP_MODES.PROFILE:
+      return '/profile'
     case APP_MODES.TOOLS:
     case APP_MODES.RESOURCES:
       return '/tools'

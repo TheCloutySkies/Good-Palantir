@@ -7,6 +7,7 @@ import { REGIONS, regionForPoint, regionForText } from '../../lib/consoleSignals
 import { getSnapshotState, startSnapshotPolling, subscribeSnapshot } from '../../lib/snapshotClient'
 import './gpn.css'
 import LoadingBar from '../LoadingBar'
+import WaitingLine from '../WaitingLine'
 
 /**
  * GPN — Good Palantir News, presented as a 2004 BBC News page.
@@ -344,7 +345,7 @@ export default function GpnNewsPage({
       <div className="gpn-ticker">
         <p className="gpn-ticker-latest">
           <span className="gpn-ticker-kicker">LATEST:</span>{' '}
-          {blocks.lead ? <StoryLink item={blocks.lead} onOpen={onOpen} /> : <span>Waiting for the wire.</span>}
+          {blocks.lead ? <StoryLink item={blocks.lead} onOpen={onOpen} /> : <WaitingLine />}
         </p>
         <p className="gpn-ticker-stamp">
           Last Updated: {longStamp(updatedAt) || 'the snapshot has not landed yet'}

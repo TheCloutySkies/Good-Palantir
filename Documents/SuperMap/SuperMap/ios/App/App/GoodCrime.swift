@@ -382,7 +382,7 @@ struct GoodCrimeRoot: View {
                     .padding(.bottom, 8)
                 }
                 content
-                GoodAppTabBar(selectedId: "") { tab in
+                GoodAppTabBar(selectedId: "crime") { tab in
                     store.send(["type": "go", "path": tab.path])
                 }
             }

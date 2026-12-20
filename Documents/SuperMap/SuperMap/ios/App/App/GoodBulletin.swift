@@ -401,6 +401,7 @@ struct GoodBulletinData: Equatable {
     var themes: [GoodThemeOption] = []
     var error = ""
     var busy = false
+    var budget = GoodUploadBudget()
 
     static let empty = GoodBulletinData()
 
@@ -421,6 +422,7 @@ struct GoodBulletinData: Equatable {
         data.error = gpString(raw["error"])
         data.busy = gpBool(raw["busy"])
         data.searching = gpBool(raw["searching"])
+        data.budget = GoodUploadBudget.parse(raw["budget"] as? [String: Any])
         data.boards = (raw["boards"] as? [[String: Any]] ?? []).compactMap { row in
             let id = gpString(row["id"])
             guard !id.isEmpty else { return nil }
@@ -617,7 +619,7 @@ struct GoodBulletinRoot: View {
     @State private var statusDraft = ""
 
     private var data: GoodBulletinData { store.data }
-    private let tabs = ["Feed", "Bulletins", "Groups", "Albums", "Pals", "Profile"]
+    private let tabs = ["Feed", "Posts", "Groups", "Albums", "Pals", "Profile"]
 
     private var canGoBack: Bool { !data.threadId.isEmpty || !data.boardId.isEmpty }
 
@@ -637,6 +639,7 @@ struct GoodBulletinRoot: View {
                     onDone: { store.send(["type": "close"]) }
                 )
                 if !data.error.isEmpty { errorBanner }
+                if data.budget.paused && !data.budget.message.isEmpty { budgetBanner }
                 if tab != 5 {
                     GoodSegmentedBar(items: tabs, selection: $tab)
                         .padding(.horizontal, 16)
@@ -668,6 +671,7 @@ struct GoodBulletinRoot: View {
         }
         .onChange(of: photoPick) { item in
             guard let item else { return }
+            guard data.budget.canUpload else { photoPick = nil; return }
             Task {
                 if let payload = await photoPayload(item) {
                     store.send([
@@ -684,8 +688,9 @@ struct GoodBulletinRoot: View {
         }
         .onChange(of: avatarPick) { item in
             guard let item else { return }
+            guard data.budget.canUpload else { avatarPick = nil; return }
             Task {
-                if let payload = await photoPayload(item) {
+                if let payload = await photoPayload(item, avatar: true) {
                     store.send([
                         "type": "uploadProfilePhoto",
                         "dataBase64": payload["dataBase64"] ?? "",
@@ -774,7 +779,7 @@ struct GoodBulletinRoot: View {
     private var title: String {
         if !data.threadId.isEmpty { return "Thread" }
         if !data.boardId.isEmpty { return data.boards.first(where: { $0.id == data.boardId })?.name ?? "Group" }
-        return "Social"
+        return "PPN"
     }
 
     private var errorBanner: some View {
@@ -788,6 +793,23 @@ struct GoodBulletinRoot: View {
                 .lineLimit(3)
             Spacer(minLength: 4)
             flatButton("Dismiss", tint: GoodStyle.dim) { store.send(["type": "clearError"]) }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(GoodStyle.amber.opacity(0.12))
+        .overlay(alignment: .bottom) { Rectangle().fill(GoodStyle.line).frame(height: 1) }
+    }
+
+    private var budgetBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: data.budget.canUpload ? "clock.badge.exclamationmark.fill" : "lock.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(GoodStyle.amber)
+            Text(data.budget.message)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(GoodStyle.ink)
+                .lineLimit(3)
+            Spacer(minLength: 4)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -929,15 +951,19 @@ struct GoodBulletinRoot: View {
         return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 
-    private func photoPayload(_ item: PhotosPickerItem?) async -> [String: Any]? {
+    private func photoPayload(_ item: PhotosPickerItem?, avatar: Bool = false) async -> [String: Any]? {
         guard let item else { return nil }
         guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
-        let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.72) ?? data
-        guard jpeg.count <= 7_500_000 else { return nil }
+        let jpeg = avatar
+            ? goodUploadImageData(data, maxEdge: 512, targetBytes: 120 * 1024, square: true)
+            : goodUploadImageData(data, maxEdge: 1600, targetBytes: 600 * 1024)
+        guard let jpeg else { return nil }
+        let limit = avatar ? 250 * 1024 : 1200 * 1024
+        guard jpeg.count <= limit else { return nil }
         return [
             "dataBase64": jpeg.base64EncodedString(),
             "mime": "image/jpeg",
-            "name": "Photo.jpg",
+            "name": avatar ? "Profile.jpg" : "Photo.jpg",
         ]
     }
 
@@ -1604,6 +1630,8 @@ struct GoodBulletinRoot: View {
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.blue, lineWidth: 1))
                         }
+                        .disabled(!data.budget.canUpload)
+                        .opacity(data.budget.canUpload ? 1 : 0.45)
                         if data.busy {
                             GoodLoadingBar(text: "Saving photo").frame(maxWidth: 200)
                         }
@@ -1948,6 +1976,8 @@ struct GoodBulletinRoot: View {
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(palette.ink.opacity(0.25), lineWidth: 1))
                     }
+                    .disabled(!data.budget.canUpload)
+                    .opacity(data.budget.canUpload ? 1 : 0.45)
                 }
                 Spacer(minLength: 0)
             }

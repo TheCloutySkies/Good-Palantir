@@ -1,4 +1,4 @@
-# Delete what has expired: disappearing photos and secure drops.
+# Delete what has expired: disappearing photos, 90-day album photos and secure drops.
 #
 # Nothing is open at 4am, so this is the guarantee that a photo or a drop is
 # gone even when no client is. Kickless on purpose: the Admin SDK needs the
@@ -7,7 +7,7 @@ name: Firebase sweeper
 
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '0 * * * *'
   workflow_dispatch:
   # A change to the worker runs it once, so a broken sweep shows up now rather
   # than on some later tick of a schedule GitHub is free to delay.
@@ -35,7 +35,7 @@ jobs:
       - name: Install the Admin SDK
         working-directory: Documents/SuperMap/situational-awareness-api
         run: npm install firebase-admin --no-save --no-audit --no-fund
-      - name: Sweep expired media and drops
+      - name: Sweep expired media, album photos and drops
         working-directory: Documents/SuperMap/situational-awareness-api
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}

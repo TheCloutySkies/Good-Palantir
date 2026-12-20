@@ -1006,3 +1006,67 @@
     gap: 16px;
   }
 }
+
+/* The shared profile editor's compact live preview and photo picker. */
+.sp-editor-head { display: flex; flex-direction: column; gap: 10px; }
+.sp-editor-preview {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; border: 1px solid var(--y2k-border, #8f8f8f);
+  border-radius: 10px; background: var(--y2k-surface-2, rgba(127,127,127,0.08));
+}
+.sp-editor-preview-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sp-editor-preview-copy strong { font-size: 16px; }
+.sp-editor-preview-copy span { font-size: 12px; opacity: 0.75; }
+.sp-editor-preview-headline { font-style: italic; }
+.sp-editor-photo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.sp-editor-photo-btn {
+  display: inline-flex; align-items: center; gap: 10px;
+  min-height: 48px; padding: 6px 12px 6px 6px;
+  border: 1px solid var(--y2k-border, #8f8f8f); border-radius: 12px;
+  background: transparent; color: inherit; cursor: pointer;
+}
+.sp-editor-photo-btn:disabled { opacity: 0.6; }
+.sp-editor-photo-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.sp-editor-top h4 { margin: 0 0 6px; font-size: 13px; }
+.sp-editor-pals { display: flex; flex-wrap: wrap; gap: 6px; }
+.sp-editor-pal {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 8px; border: 1px solid var(--y2k-border, #8f8f8f); border-radius: 8px;
+  font-size: 13px; cursor: pointer;
+}
+.sp-editor-pal.is-full { opacity: 0.55; }
+.sp-editor-actions { display: flex; gap: 8px; }
+.sp-editor select, .sp-editor textarea, .sp-editor input { max-width: 100%; }
+
+/* Polls and events on the PPN feed. */
+.sp-feed-compose { display: flex; flex-direction: column; gap: 10px; }
+.sp-compose--more summary { cursor: pointer; font-weight: 700; }
+.sp-compose--more form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.sp-poll-options { display: flex; flex-direction: column; gap: 6px; }
+.sp-poll-option {
+  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 42px; padding: 6px 10px; overflow: hidden;
+  border: 1px solid var(--y2k-border, #8f8f8f); border-radius: 8px;
+  background: transparent; color: inherit; text-align: left; cursor: pointer;
+}
+.sp-poll-option:disabled { cursor: default; opacity: 0.8; }
+.sp-poll-option.is-mine { border-color: var(--sp-accent, #4c9aff); font-weight: 700; }
+.sp-poll-bar {
+  position: absolute; inset: 0 auto 0 0; z-index: 0;
+  background: color-mix(in srgb, var(--sp-accent, #4c9aff) 22%, transparent);
+  pointer-events: none;
+}
+.sp-poll-label, .sp-poll-count { position: relative; z-index: 1; }
+.sp-poll-count { font-size: 12px; opacity: 0.75; white-space: nowrap; }
+
+/* The PPN Messages tab's Undo bar. */
+.sp-undo {
+  position: sticky; bottom: 8px; z-index: 3;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 10px; padding: 8px 12px; border-radius: 8px;
+  background: #1f2328; color: #f4f6f8; font-size: 13px;
+}
+.sp-messages-list .sp-message-row { flex-wrap: wrap; }
+.sp-tabs--sub { margin-top: 4px; }
+
+.sp-text--locked, .msn-text--locked { font-style: italic; opacity: 0.72; }

@@ -3,6 +3,7 @@ import './ToolsView.css'
 import { TOOLS_LIST } from './toolsList'
 import ForensicsView from './ForensicsView'
 import ResourcesView from './ResourcesView'
+import SecureDropPanel from '../features/accounts/SecureDropPanel'
 
 /**
  * Tools and resources in one place: the tool tabs and the link directory
@@ -69,6 +70,8 @@ export default function ToolsView({ activeToolId, onToolChange, resourcesScrollR
             </div>
           </>
         )}
+
+        <SecureDropPanel />
 
         <section className="tools-resources-links" ref={linksRef} aria-label="Resources">
           <h2 className="tools-resources-heading">Resources</h2>

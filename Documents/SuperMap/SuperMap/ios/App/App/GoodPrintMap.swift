@@ -68,10 +68,13 @@ private struct GoodPrintHistoryEntry: Identifiable {
 /// chosen grid, labels, ink, hillshade and contours are drawn onto the page.
 /// Pages are sized like the web sheet and exported as a PDF to the share sheet.
 struct GoodPrintSheet: View {
-    let region: MKCoordinateRegion
     let title: String
 
     @Environment(\.dismiss) private var dismiss
+    // The live map drives the print region: the box drawn on it is exactly what
+    // the PDF carries, so the map stays visible while the area is adjusted.
+    @State private var mapRegion: MKCoordinateRegion
+    @State private var areaBox = CGRect(x: 0.12, y: 0.12, width: 0.76, height: 0.76)
     @State private var sheetSize = 0
     @State private var quality = 1
     @State private var source = 0
@@ -89,6 +92,32 @@ struct GoodPrintSheet: View {
     @State private var pageOrder: [Int] = [0]
     @State private var past: [GoodPrintHistoryEntry] = []
     @State private var future: [GoodPrintHistoryEntry] = []
+
+    init(region: MKCoordinateRegion, title: String) {
+        self.title = title
+        _mapRegion = State(initialValue: region)
+    }
+
+    /// The selected box on the visible map, converted to a map region.
+    private var region: MKCoordinateRegion {
+        let box = areaBox
+        let clampW = min(1, max(0.1, box.width))
+        let clampH = min(1, max(0.1, box.height))
+        let minX = min(max(0, box.minX), 1 - clampW)
+        let minY = min(max(0, box.minY), 1 - clampH)
+        let centerLon = mapRegion.center.longitude + (minX + clampW / 2 - 0.5) * mapRegion.span.longitudeDelta
+        let centerLat = mapRegion.center.latitude - (minY + clampH / 2 - 0.5) * mapRegion.span.latitudeDelta
+        return MKCoordinateRegion(
+            center: CLLocationCoordinate2D(
+                latitude: min(80, max(-80, centerLat)),
+                longitude: centerLon
+            ),
+            span: MKCoordinateSpan(
+                latitudeDelta: min(170, max(0.0001, mapRegion.span.latitudeDelta * clampH)),
+                longitudeDelta: min(360, max(0.0001, mapRegion.span.longitudeDelta * clampW))
+            )
+        )
+    }
 
     private var sheet: (name: String, width: Double, height: Double) {
         switch sheetSize {
@@ -323,6 +352,41 @@ struct GoodPrintSheet: View {
                 GoodTopBar(title: "Print", subtitle: "\(sheet.name) · \(Int(dpi)) dpi", onDone: { dismiss() })
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        GoodGroupCard {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    Text("Print area")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(GoodStyle.ink)
+                                    Spacer(minLength: 4)
+                                    GoodPill(text: areaBox.width >= 0.95 && areaBox.height >= 0.95 ? "Whole view" : "Selected area")
+                                }
+                                GoodPrintAreaPicker(mapRegion: $mapRegion, box: $areaBox)
+                                    .frame(height: 250)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(GoodStyle.line, lineWidth: 1)
+                                    )
+                                Text("Drag the box to move the print area, or its corner to resize. The map stays live and the PDF uses exactly this box.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(GoodStyle.dim)
+                                    .lineSpacing(2)
+                                HStack(spacing: 8) {
+                                    GoodSecondaryButton(title: "Whole map", symbol: "rectangle.dashed") {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            areaBox = CGRect(x: 0, y: 0, width: 1, height: 1)
+                                        }
+                                    }
+                                    GoodSecondaryButton(title: "Center area", symbol: "scope") {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            areaBox = CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(14)
+                        }
                         GoodGroupCard {
                             VStack(alignment: .leading, spacing: 12) {
                                 textLabel("Sheet size")
@@ -938,6 +1002,108 @@ struct GoodPrintSheet: View {
             String(format: "%.2f°", lat).draw(at: CGPoint(x: rect.minX + 4, y: y + 2), withAttributes: attributes)
         }
         ctx.restoreGState()
+    }
+}
+
+/// The live map with the print-area box: dragging the box moves the area,
+/// dragging the corner resizes it, and panning or zooming the map moves the
+/// page underneath the box.
+private struct GoodPrintAreaPicker: View {
+    @Binding var mapRegion: MKCoordinateRegion
+    @Binding var box: CGRect
+
+    @State private var camera: MapCameraPosition = .automatic
+    @State private var cameraSet = false
+    @State private var dragStart: CGRect?
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let rect = CGRect(
+                x: box.minX * size.width,
+                y: box.minY * size.height,
+                width: box.width * size.width,
+                height: box.height * size.height
+            )
+            ZStack(alignment: .topLeading) {
+                Map(position: $camera)
+                    .onAppear {
+                        if !cameraSet {
+                            camera = .region(mapRegion)
+                            cameraSet = true
+                        }
+                    }
+                    .onMapCameraChange(frequency: .continuous) { context in
+                        mapRegion = context.region
+                    }
+                Rectangle()
+                    .fill(Color.black.opacity(0.28))
+                    .frame(width: size.width, height: size.height)
+                    .mask(
+                        ZStack {
+                            Rectangle().fill(Color.black)
+                            Rectangle()
+                                .frame(width: rect.width, height: rect.height)
+                                .position(x: rect.midX, y: rect.midY)
+                                .blendMode(.destinationOut)
+                        }
+                        .compositingGroup()
+                    )
+                    .allowsHitTesting(false)
+                Rectangle()
+                    .stroke(GoodStyle.blue, style: StrokeStyle(lineWidth: 2, dash: [7, 4]))
+                    .background(Color.white.opacity(0.04))
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .gesture(
+                        DragGesture()
+                            .onChanged { value in
+                                if dragStart == nil { dragStart = box }
+                                guard let start = dragStart, size.width > 0, size.height > 0 else { return }
+                                box = Self.clampBox(CGRect(
+                                    x: start.minX + value.translation.width / size.width,
+                                    y: start.minY + value.translation.height / size.height,
+                                    width: start.width,
+                                    height: start.height
+                                ))
+                            }
+                            .onEnded { _ in dragStart = nil }
+                    )
+                    .accessibilityLabel("Print area")
+                Circle()
+                    .fill(GoodStyle.blue)
+                    .frame(width: 22, height: 22)
+                    .overlay(
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                    )
+                    .position(x: rect.maxX, y: rect.maxY)
+                    .gesture(
+                        DragGesture()
+                            .onChanged { value in
+                                if dragStart == nil { dragStart = box }
+                                guard let start = dragStart, size.width > 0, size.height > 0 else { return }
+                                box = Self.clampBox(CGRect(
+                                    x: start.minX,
+                                    y: start.minY,
+                                    width: start.width + value.translation.width / size.width,
+                                    height: start.height + value.translation.height / size.height
+                                ))
+                            }
+                            .onEnded { _ in dragStart = nil }
+                    )
+                    .accessibilityLabel("Resize print area")
+            }
+        }
+    }
+
+    private static func clampBox(_ raw: CGRect) -> CGRect {
+        let width = min(1, max(0.15, raw.width))
+        let height = min(1, max(0.15, raw.height))
+        let x = min(max(0, raw.minX), 1 - width)
+        let y = min(max(0, raw.minY), 1 - height)
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 }
 

@@ -23,16 +23,25 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore'
-import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage'
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage'
 import { getAccountsFirebase } from '../accounts/firebaseClient'
 import { loadUserProfile, deleteProfilePost } from '../accounts/socialData'
+import { prepareAlbumImage, prepareAvatarImage } from '../../lib/imageProcessing'
+import { refundUpload, reserveUpload } from '../../lib/storageBudget'
+import { deleteStoredPath } from '../accounts/mediaCleanup'
+import { appCheckSettled } from '../../lib/appCheck'
 import { subscribePalIds } from '../accounts/pals'
 import { personHandle } from '../accounts/accountIdentity'
 
 const LOCAL_KEY = 'supermap.social.platform.v1'
 const listeners = new Set()
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+const MAX_RAW_IMAGE_BYTES = 30 * 1024 * 1024
+const MAX_AVATAR_BYTES = 250 * 1024
+const MAX_ALBUM_BYTES = 1200 * 1024
 const MAX_CUSTOM_CSS = 4000
+/** Album photos are kept for 90 days, like chat attachments. */
+export const ALBUM_PHOTO_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000
+const albumPurgeTried = new Set()
 
 export const SOCIAL_THEMES = Object.freeze([
   { id: 'midnight', label: 'Midnight', accent: '#60a5fa', bg: '#0b1020', card: '#131b31', ink: '#e6edf7' },
@@ -171,6 +180,8 @@ export function plainProfile(row, uidValue) {
     emoji: source.emoji || '◈',
     presence: source.presence || 'offline',
     photoURL: String(source.photoURL || ''),
+    photoPath: String(source.photoPath || ''),
+    photoBytes: Number(source.photoBytes || 0),
     mood: clampText(source.mood, 120),
     headline: clampText(source.headline || source.bulletinTagline, 120),
     bulletinTagline: clampText(source.bulletinTagline, 120),
@@ -227,6 +238,9 @@ export async function updateSocialProfile(user, patch) {
   const refusal = guestRefusal(user)
   if (refusal) return { ok: false, error: refusal }
   const current = (await loadUserProfile(user.uid)) || user
+  const removingPhoto = patch.photoURL != null && !String(patch.photoURL).trim()
+  const oldPhotoPath = String(current.photoPath || '')
+  const oldPhotoBytes = Number(current.photoBytes || 0)
   const next = {
     displayName: patch.displayName != null ? clampText(patch.displayName, 60) : clampText(current.displayName, 60),
     emoji: patch.emoji != null ? clampText(patch.emoji, 8) || '◈' : (current.emoji || '◈'),
@@ -237,6 +251,7 @@ export async function updateSocialProfile(user, patch) {
     interests: patch.interests != null ? clampText(patch.interests, 1000) : clampText(current.interests, 1000),
     music: patch.music != null ? clampText(patch.music, 500) : clampText(current.music, 500),
     photoURL: patch.photoURL != null ? clampText(patch.photoURL, 1000) : String(current.photoURL || ''),
+    ...(removingPhoto ? { photoPath: null, photoBytes: null } : {}),
     profileTheme: patch.profileTheme != null && SOCIAL_THEMES.some((theme) => theme.id === patch.profileTheme)
       ? patch.profileTheme
       : (socialTheme(current).id),
@@ -256,10 +271,16 @@ export async function updateSocialProfile(user, patch) {
   }
   try {
     await setDoc(doc(store, 'users', user.uid), next, { merge: true })
-    return { ok: true, profile: next }
   } catch (error) {
     return { ok: false, error: error.message || 'Could not save the profile.' }
   }
+  if (removingPhoto && oldPhotoPath) {
+    await deleteStoredPath(oldPhotoPath, oldPhotoBytes, {
+      uid: user.uid,
+      email: user.email || getAccountsFirebase()?.auth?.currentUser?.email || '',
+    }).catch(() => {})
+  }
+  return { ok: true, profile: next }
 }
 
 export async function touchProfilePresence(user) {
@@ -285,48 +306,84 @@ export async function recordProfileView(profileUid, viewerUid) {
 function imageError(file) {
   if (!file) return 'Pick a photo first.'
   if (!/^image\//i.test(String(file.type || ''))) return 'Photos only.'
-  if (file.size > MAX_IMAGE_BYTES) return 'Keep photos under 8 MB.'
+  if (file.size > MAX_RAW_IMAGE_BYTES) return 'Pick a photo under 30 MB; it will be compressed before upload.'
   return ''
 }
 
-export async function uploadSocialMedia({ uid: ownerUid, folder, file }) {
+export async function uploadSocialMedia({ uid: ownerUid, folder, file, user = null }) {
   const error = imageError(file)
   if (error) return { ok: false, error }
   const cloud = storage()
   if (!cloud) return { ok: false, error: 'Photos need the live account database.' }
   const safeFolder = String(folder || 'photos').replace(/[^a-z0-9_-]/gi, '').slice(0, 24) || 'photos'
+  const isAvatar = safeFolder === 'avatar'
+  let prepared
+  try {
+    prepared = isAvatar ? await prepareAvatarImage(file) : await prepareAlbumImage(file)
+  } catch (processError) {
+    return { ok: false, error: processError.message || 'That photo could not be prepared.' }
+  }
+  if (prepared.size > (isAvatar ? MAX_AVATAR_BYTES : MAX_ALBUM_BYTES)) {
+    return { ok: false, error: `That photo is still over ${Math.round((isAvatar ? MAX_AVATAR_BYTES : MAX_ALBUM_BYTES) / 1024)} KB after compression.` }
+  }
+  const firebase = getAccountsFirebase()
+  const ownerUser = user || {
+    uid: ownerUid,
+    email: firebase?.auth?.currentUser?.email || '',
+  }
+  await appCheckSettled()
+  const reserved = await reserveUpload(ownerUser, prepared.size)
+  if (!reserved.ok) return { ok: false, error: reserved.message || 'Uploads are paused.', budget: reserved.snapshot }
   const path = `profile_media/${ownerUid}/${safeFolder}/${uid()}`
   const objectRef = ref(cloud, path)
   try {
-    await uploadBytes(objectRef, file, {
-      contentType: file.type || 'image/jpeg',
+    await uploadBytes(objectRef, prepared, {
+      contentType: 'image/jpeg',
+      cacheControl: 'public, max-age=31536000, immutable',
       customMetadata: { uploaderUid: ownerUid },
     })
   } catch (uploadError) {
+    await refundUpload(ownerUser, prepared.size)
     return { ok: false, error: uploadError.message || 'Could not upload that photo.' }
   }
   const url = await getDownloadURL(objectRef).catch(() => '')
-  return { ok: true, path, url }
+  return { ok: true, path, url, size: prepared.size, budget: reserved.snapshot, ownerOverride: reserved.ownerOverride }
 }
 
 export async function setProfilePhoto(user, file) {
   const refusal = guestRefusal(user)
   if (refusal) return { ok: false, error: refusal }
-  const uploaded = await uploadSocialMedia({ uid: user.uid, folder: 'avatar', file })
-  if (!uploaded.ok) return uploaded
   const store = db()
+  const current = (await loadUserProfile(user.uid)) || user
+  const oldPath = String(current.photoPath || '')
+  const oldBytes = Number(current.photoBytes || 0)
+  const uploaded = await uploadSocialMedia({ uid: user.uid, folder: 'avatar', file, user })
+  if (!uploaded.ok) return uploaded
   if (store) {
     try {
-      await updateDoc(doc(store, 'users', user.uid), { photoURL: uploaded.url.slice(0, 1000) })
+      await updateDoc(doc(store, 'users', user.uid), {
+        photoURL: uploaded.url.slice(0, 1000),
+        photoPath: uploaded.path,
+        photoBytes: uploaded.size,
+      })
     } catch (error) {
+      await deleteStoredPath(uploaded.path, uploaded.size, user).catch(() => {})
       return { ok: false, error: error.message || 'Could not save the profile photo.' }
     }
   } else {
     const local = readLocal()
-    local.profiles[user.uid] = { ...(local.profiles[user.uid] || {}), photoURL: uploaded.url }
+    local.profiles[user.uid] = {
+      ...(local.profiles[user.uid] || {}),
+      photoURL: uploaded.url,
+      photoPath: uploaded.path,
+      photoBytes: uploaded.size,
+    }
     writeLocal(local)
   }
-  return { ok: true, photoURL: uploaded.url }
+  if (oldPath && oldPath !== uploaded.path) {
+    await deleteStoredPath(oldPath, oldBytes, user).catch(() => {})
+  }
+  return { ok: true, photoURL: uploaded.url, photoPath: uploaded.path, photoBytes: uploaded.size }
 }
 
 // MARK: - Activity
@@ -617,22 +674,49 @@ export async function deleteAlbum(album) {
   }
   try {
     const snaps = await getDocs(collection(store, 'users', album.ownerUid, 'albums', album.id, 'photos'))
-    await Promise.all(snaps.docs.map(async (row) => {
-      const data = row.data()
-      const cloud = storage()
-      if (cloud && data.path) await deleteObject(ref(cloud, data.path)).catch(() => {})
+    for (const row of snaps.docs) {
+      const data = row.data() || {}
+      if (data.path) await deleteStoredPath(data.path, data.size || 0).catch(() => {})
       await deleteDoc(row.ref).catch(() => {})
-    }))
+    }
     await deleteDoc(doc(store, 'users', album.ownerUid, 'albums', album.id)).catch(() => {})
   } catch { /* the album delete still stands */ }
   return { ok: true }
+}
+
+function albumPhotoIsLive(row, now = Date.now()) {
+  return !row?.createdAtMs || Number(row.createdAtMs) > now - ALBUM_PHOTO_MAX_AGE_MS
+}
+
+function purgeExpiredAlbumPhotos(ownerUid, albumId, rows, cb) {
+  const now = Date.now()
+  const expired = []
+  for (const row of rows) {
+    if (albumPhotoIsLive(row, now) || !row?.id) continue
+    const key = `${ownerUid}:${albumId}:${row.id}`
+    if (albumPurgeTried.has(key)) continue
+    albumPurgeTried.add(key)
+    expired.push(row)
+  }
+  if (expired.length) {
+    Promise.all(expired.map(async (row) => {
+      if (row.path) await deleteStoredPath(row.path, row.size || 0).catch(() => {})
+      const store = db()
+      if (store && ownerUid) {
+        await deleteDoc(doc(store, 'users', ownerUid, 'albums', albumId, 'photos', row.id)).catch(() => {})
+      }
+    })).catch(() => {})
+  }
+  cb(rows.filter((row) => albumPhotoIsLive(row, now)))
 }
 
 export function subscribeAlbumPhotos(ownerUid, albumId, cb) {
   if (!albumId) return () => {}
   const store = db()
   if (!store) {
-    return subscribeLocal((local) => local.photos.filter((row) => row.albumId === albumId).sort(byOldest), cb)
+    return subscribeLocal((local) => local.photos
+      .filter((row) => row.albumId === albumId && albumPhotoIsLive(row))
+      .sort(byOldest), cb)
   }
   if (!ownerUid) {
     cb([])
@@ -640,7 +724,8 @@ export function subscribeAlbumPhotos(ownerUid, albumId, cb) {
   }
   const q = query(collection(store, 'users', ownerUid, 'albums', albumId, 'photos'), orderBy('createdAtMs', 'asc'), limit(100))
   return onSnapshot(q, (snap) => {
-    cb(snap.docs.map((row) => ({ id: row.id, ...row.data() })))
+    const rows = snap.docs.map((row) => ({ id: row.id, ...row.data() }))
+    purgeExpiredAlbumPhotos(ownerUid, albumId, rows, cb)
   }, () => cb([]))
 }
 
@@ -648,8 +733,9 @@ export async function addAlbumPhoto({ album, author, file, caption = '' }) {
   const refusal = guestRefusal(author)
   if (refusal) return { ok: false, error: refusal }
   if (!album?.id) return { ok: false, error: 'Open an album first.' }
-  const uploaded = await uploadSocialMedia({ uid: author.uid, folder: `albums-${album.id}`, file })
+  const uploaded = await uploadSocialMedia({ uid: author.uid, folder: `albums-${album.id}`, file, user: author })
   if (!uploaded.ok) return uploaded
+  const now = Date.now()
   const row = {
     id: uid(),
     albumId: album.id,
@@ -657,8 +743,10 @@ export async function addAlbumPhoto({ album, author, file, caption = '' }) {
     ownerName: author.displayName || 'Member',
     url: uploaded.url,
     path: uploaded.path,
+    size: uploaded.size,
     caption: clampText(caption, 240),
-    createdAtMs: Date.now(),
+    createdAtMs: now,
+    expiresAtMs: now + ALBUM_PHOTO_MAX_AGE_MS,
   }
   const store = db()
   if (!store) {
@@ -680,14 +768,13 @@ export async function addAlbumPhoto({ album, author, file, caption = '' }) {
 export async function deleteAlbumPhoto(photo) {
   if (!photo?.albumId || !photo?.id || !photo?.ownerUid) return { ok: false }
   const store = db()
-  const cloud = storage()
   if (!store) {
     const local = readLocal()
     local.photos = local.photos.filter((row) => row.id !== photo.id)
     writeLocal(local)
     return { ok: true }
   }
-  if (cloud && photo.path) await deleteObject(ref(cloud, photo.path)).catch(() => {})
+  if (photo.path) await deleteStoredPath(photo.path, photo.size || 0).catch(() => {})
   await deleteDoc(doc(store, 'users', photo.ownerUid, 'albums', photo.albumId, 'photos', photo.id)).catch(() => {})
   return { ok: true }
 }

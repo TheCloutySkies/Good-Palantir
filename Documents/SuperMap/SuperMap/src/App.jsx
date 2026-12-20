@@ -56,6 +56,8 @@ import BroadcastsView from './components/BroadcastsView'
 import SettingsView from './components/SettingsView'
 import AccountWorkspace from './features/accounts/AccountWorkspace'
 import MobileApp from './mobile/MobileApp'
+import MobileAlerts from './mobile/MobileAlerts'
+import MobileProfile from './mobile/MobileProfile'
 import { usePhoneShell } from './lib/layoutPref'
 import { isNativeApp } from './lib/nativePlatform'
 import XpMenuBar from './components/xp/XpMenuBar'
@@ -729,9 +731,19 @@ function App() {
             <ToolsView activeToolId={activeToolId} onToolChange={openTool} resourcesScrollRef={resourcesScrollRef} />
           </div>
         )}
-        {activeView === 'bulletin' && (
+        {activeView === 'ppn' && (
           <div className="main-content-scroll">
             <BulletinBoardView />
+          </div>
+        )}
+        {activeView === 'alerts' && (
+          <div className="main-content-scroll">
+            <div className="mob-app--desktop-panel"><MobileAlerts /></div>
+          </div>
+        )}
+        {activeView === 'profile' && (
+          <div className="main-content-scroll">
+            <div className="mob-app--desktop-panel"><MobileProfile /></div>
           </div>
         )}
         {activeView === 'report-maker' && (

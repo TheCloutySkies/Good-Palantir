@@ -11,6 +11,7 @@ import {
   Telescope, Search, ChevronLeft, ChevronRight,
 } from 'lucide-react'
 import Panel, { Skeleton } from './Panel'
+import WaitingLine from '../WaitingLine'
 import DraggableTabs from './DraggableTabs'
 import usePanelLayout from './usePanelLayout'
 import GasPrices from './GasPrices'
@@ -44,7 +45,7 @@ const MODES = [
   { id: 'CRIME', label: 'Crime Data', icon: ChartNoAxesCombined, view: CRIME_VIEW_ID },
   { id: 'BATMAN', label: 'Batman Mode', icon: BriefcaseBusiness, view: 'batman-overview' },
   { id: 'FEEDS', label: 'News', icon: Newspaper, view: 'news-feeds' },
-  { id: 'BULLETIN', label: 'Bulletin', icon: Bell, view: 'bulletin' },
+  { id: 'PPN', label: 'PPN', icon: Bell, view: 'ppn' },
   { id: 'TOOLS', label: 'Tools', icon: Compass, view: 'tools' },
   { id: 'RESOURCES', label: 'Resources', icon: HardDrive, view: 'resources' },
   { id: 'REPORTS', label: 'Reports', icon: FileText, view: 'report-maker' },
@@ -291,7 +292,7 @@ export default function OperationsHome({
                       <span className="op-faint op-num">Last updated {ago(threat.timestamp)} · {threat.method === 'digest' || threat.fallback ? 'deterministic digest' : 'model summary'}</span>
                     </div>
                   </div>
-                ) : <Skeleton rows={5} label="Loading threat summary" />
+                ) : <div className="op-situation"><Skeleton rows={4} /><p className="op-muted"><WaitingLine /></p></div>
               ) : activeTab === 'conflict' ? (
                 <Suspense fallback={<Skeleton />}><ConflictMetricsWidget /></Suspense>
               ) : (
@@ -380,8 +381,8 @@ export default function OperationsHome({
             </Panel>
           ) : null}
 
-          <Panel index="09" title="Bulletin" {...layout.props('bulletin')} onOpen={go('bulletin')}>
-            <LatestBulletin onOpen={() => open('bulletin')} />
+          <Panel index="09" title="PPN" {...layout.props('bulletin')} onOpen={go('ppn')}>
+            <LatestBulletin onOpen={() => open('ppn')} />
           </Panel>
 
           <Panel index="10" title="Crime Data" {...layout.props('crime')} onOpen={go(CRIME_VIEW_ID)}>

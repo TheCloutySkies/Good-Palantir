@@ -5,6 +5,7 @@ const { rateLimit } = require('./services/rateLimit')
 const apiRouter = require('./routes/api')
 const thielbotRouter = require('./routes/thielbot')
 const flockRouter = require('./routes/flock')
+const pushRouter = require('./routes/push')
 const newsService = require('./services/news')
 const osintService = require('./services/osint')
 const osintXFeedService = require('./services/osintXFeedService')
@@ -75,9 +76,12 @@ app.use('/api/stream/proxy', rateLimit({ name: 'stream-proxy', max: 60 }))
 // The Flock camera dataset is one cached file; a busy map is the whole point,
 // so this cap is looser than the general read cap.
 app.use('/api/flock', rateLimit({ name: 'flock', max: 60 }))
+// Push sends up to 60 notifications a minute per signed-in account.
+app.use('/api/push', rateLimit({ name: 'push', max: 60 }))
 app.use('/api', rateLimit({ name: 'api', max: 120 }))
 app.use('/api/thielbot', thielbotRouter)
 app.use('/api/flock', flockRouter)
+app.use('/api/push', pushRouter)
 app.use('/api', apiRouter)
 
 app.get('/', (req, res) => {
@@ -130,6 +134,7 @@ app.get('/', (req, res) => {
       usgsVolcanoes: '/api/hazards/volcanoes?bbox=',
       nhcTropical: '/api/hazards/nhc?bbox=',
       config: 'GET/POST /api/config (user X handles, subreddits)',
+      pushNotify: 'POST /api/push/notify (signed-in: message, mention or threat alert)',
     },
   })
 })

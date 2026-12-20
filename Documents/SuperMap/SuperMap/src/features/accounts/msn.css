@@ -971,3 +971,93 @@
 .msn-settings-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 .msn-settings-actions button { min-height: 32px; padding: 0 11px; border: 1px solid var(--xp-hilite, #8f8f8f); border-radius: 4px; background: transparent; color: inherit; font: 600 12px/1 Tahoma, sans-serif; cursor: pointer; }
 .msn-danger-btn { color: #b3261e; border-color: #b3261e !important; }
+
+/* Swipe actions on a conversation row. The actions sit behind the row on the
+   right; a left swipe pulls the row over them. The ⋯ menu stays as the
+   visible fallback for anyone who does not swipe. */
+.msn-swipe {
+  position: relative;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+.msn-swipe-canvas {
+  position: relative;
+  background: inherit;
+  will-change: transform;
+}
+.msn-swipe.is-open .msn-swipe-canvas { background: #ffffff; }
+.msn-swipe-actions {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  width: 186px;
+  z-index: 0;
+}
+.msn-swipe-actions button {
+  flex: 1 1 0;
+  min-width: 62px;
+  border: 0;
+  border-radius: 0;
+  background: #2f6fbf;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.msn-swipe-actions button:nth-child(2) { background: #5a5f66; }
+.msn-swipe-actions button.is-danger { background: #b3392e; }
+.msn-swipe-actions button:focus-visible { outline: 2px solid #003399; outline-offset: -2px; }
+.msn-row-flags {
+  position: absolute;
+  top: 2px;
+  right: 34px;
+  display: inline-flex;
+  gap: 4px;
+  pointer-events: none;
+}
+.msn-flag {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #eef2fa;
+  color: #003399;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.msn-swipe .msn-row-menu {
+  position: absolute;
+  top: 100%;
+  right: 6px;
+  z-index: 5;
+}
+.msn-undo {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 60;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px 8px 16px;
+  border-radius: 4px;
+  background: #1f2328;
+  color: #f4f6f8;
+  font-size: 13px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+}
+.msn-undo button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 4px;
+  background: transparent;
+  color: #9ec5ff;
+  font-weight: 700;
+  cursor: pointer;
+}
+@media (prefers-reduced-motion: reduce) {
+  .msn-swipe-canvas { transition: none !important; }
+}

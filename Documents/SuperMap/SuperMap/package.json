@@ -22,10 +22,15 @@
     "test:rules": "npx --yes firebase-tools@13 emulators:exec --only firestore --project demo-supermap-rules \"node --test tests/rules/rules.test.mjs\"",
     "test:css": "node ../scripts/check-css-balance.mjs",
     "preview": "vite preview",
-    "prebuild": "node ../scripts/build-home-seed.mjs && node ../scripts/check-css-balance.mjs"
+    "prebuild": "node ../scripts/build-home-seed.mjs && node ../scripts/check-css-balance.mjs",
+    "test:e2ee": "node scripts/test-e2ee.mjs",
+    "test:social": "node scripts/test-social-pure.mjs",
+    "test:ios-buttons": "node scripts/test-ios-buttons.mjs"
   },
   "dependencies": {
+    "@capacitor-firebase/app-check": "^9.0.0",
     "@capacitor-firebase/authentication": "^9.0.0",
+    "@capacitor-firebase/messaging": "^9.0.0",
     "@capacitor/android": "^9.2.0",
     "@capacitor/app": "^9.0.2",
     "@capacitor/browser": "^9.0.2",

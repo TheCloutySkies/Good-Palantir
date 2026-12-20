@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Public Firebase client values for project good-palantir. These are not
+         secrets; they keep email, anonymous accounts and Firestore working in
+         builds made without google-services.json. -->
+    <string name="firebase_default_api_key" translatable="false">AIzaSyD6JFlxm5n67AYLwsTgWAA_egdpNQ7D2aA</string>
+    <string name="firebase_default_app_id" translatable="false">1:619684159362:android:0000000000000000000000</string>
+    <string name="firebase_default_project_id" translatable="false">good-palantir</string>
+    <string name="firebase_default_storage_bucket" translatable="false">good-palantir.firebasestorage.app</string>
+    <string name="firebase_default_gcm_sender_id" translatable="false">619684159362</string>
+</resources>

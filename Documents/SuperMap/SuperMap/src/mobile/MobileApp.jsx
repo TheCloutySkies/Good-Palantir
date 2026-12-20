@@ -1,29 +1,33 @@
 /**
- * The phone app: five tabs, a stack that follows the route, and sheets for
- * anything that used to be a window. It reads the same stores as the desktop.
+ * The phone app: a social-style Home Page, PPN, Alerts and Profile the visitor
+ * puts on the bottom bar, and the fixed center All Screens button. All screens
+ * flow out of that button into a frosted grid; its layout is the visitor's and
+ * survives a reload.
  */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { viewFromPath, pathFromView, pathFromMode } from '../lib/appRoutes'
+import { viewFromPath } from '../lib/appRoutes'
 import { doorTitle } from '../lib/appRegistry'
 import { visibleModes } from '../features/accounts/menuCatalog'
 import { isAndroidNativeApp, isNativeApp, usesNativeScreen } from '../lib/nativePlatform'
-import { applyMobileLayout, setMobileTheme, useMobileTheme } from '../lib/mobileTheme'
+import { applyMobileLayout, useMobileTheme } from '../lib/mobileTheme'
 import { useKeyboardInset } from '../lib/viewportInset'
 import { useSheetBack } from '../lib/sheetBack'
 import { useSuperMapAccount } from '../features/accounts/SuperMapAccounts'
+import { SIDE_TAB_CHOICES } from '../lib/mobileShellPrefs'
 import LoadingBar from '../components/LoadingBar'
-import XpIcon from '../components/xp/XpIcon'
 import { BRAND_LOGO_ALT, BRAND_LOGO_SRC } from '../constants'
-import { modeIcon } from '../components/xp/doorIcons'
+import MobileBottomBar from './MobileBottomBar'
+import AllScreensGrid from './AllScreensGrid'
 import MobileHome from './MobileHome'
 import MobileHomeNative from './MobileHomeNative'
 import MobileNews from './MobileNews'
 import MobileCrime from './MobileCrime'
 import MobileBulletin from './MobileBulletin'
+import MobileAlerts from './MobileAlerts'
+import MobileProfile from './MobileProfile'
 import MobileTools from './MobileTools'
 import MobileToolsNative from './MobileToolsNative'
-import MobileCases from './MobileCases'
 import MobileBatman from './MobileBatman'
 import MobileBatmanNative from './MobileBatmanNative'
 import MobileThielBotNative from './MobileThielBotNative'
@@ -48,20 +52,6 @@ const OsintXBench = lazy(() => import('../components/OsintXView'))
 const BroadcastsBench = lazy(() => import('../components/BroadcastsView'))
 const MobileMaps = lazy(() => import('./MobileMaps'))
 
-/** The header's toggle shows the face it switches to: a sun in dark, a moon in light. */
-const THEME_GLYPH = { dark: '☼', light: '☾' }
-
-const MAP_TOOLS = [
-  { view: 'community-map', label: 'Community', path: '/maps' },
-  { view: 'osint-map', label: 'OSINT', path: '/maps/osint' },
-  { view: 'conflict-map', label: 'Conflict', path: '/maps/conflict' },
-  { view: 'explore-map', label: 'Explore', path: '/maps/explore' },
-  { view: 'geolocate-map', label: 'Geolocate', path: '/maps/geolocate' },
-  { view: 'flock-map', label: 'Flock', path: '/maps/flock' },
-  { view: 'live-webcams', label: 'Webcams', path: '/maps/webcams' },
-  { view: 'print-map', label: 'Print', path: '/maps/print' },
-]
-
 const NEWS_VIEWS = [
   { view: 'news-feeds', label: 'GPN', path: '/news' },
   { view: 'recent-videos', label: 'Videos', path: '/news/videos' },
@@ -69,43 +59,46 @@ const NEWS_VIEWS = [
   { view: 'broadcasts', label: 'Broadcasts', path: '/news/broadcasts' },
 ]
 
-const TABS = [
-  { id: 'home', label: 'Home', icon: 'dashboard', path: '/dashboard', views: ['home', 'desktop'] },
-  { id: 'maps', label: 'Maps', icon: 'maps', path: '/maps', views: ['community-map', 'osint-map', 'conflict-map', 'explore-map', 'geolocate-map', 'flock-map', 'live-webcams', 'print-map'] },
-  { id: 'news', label: 'News', icon: 'news', path: '/news', views: ['news-feeds', 'recent-videos', 'osint-x', 'broadcasts'] },
-  // Batman Mode opens where the desktop door opens (Overview) and holds every
-  // view of the mode, so no Batman address lands on Home.
-  { id: 'cases', label: 'Batman Mode', icon: 'batman', path: '/batman/investigate', views: ['batman-overview', 'batman-cases', 'batman-reports', 'batman', 'thielbot'] },
-  { id: 'account', label: 'Settings', icon: 'settings', path: '/settings', views: ['accounts', 'settings', 'reports', 'search-results'] },
-]
-
-/** The header names the screen; the mode's own doors say what it is called. */
 const BATMAN_VIEW_IDS = ['batman-overview', 'batman-cases', 'batman-reports', 'thielbot']
 
-function tabFor(viewId) {
-  return TABS.find((tab) => tab.views.includes(viewId)) || TABS[0]
+const ROUTE_TAB_IDS = {
+  home: 'home',
+  desktop: 'home',
+  ppn: 'ppn',
+  alerts: 'alerts',
+  profile: 'profile',
+}
+
+function choiceIdForView(viewId) {
+  if (ROUTE_TAB_IDS[viewId]) return ROUTE_TAB_IDS[viewId]
+  const match = SIDE_TAB_CHOICES.find((row) => row.views.includes(viewId))
+  return match ? match.id : null
+}
+
+function sideTabForView(viewId) {
+  const id = choiceIdForView(viewId)
+  return id ? SIDE_TAB_CHOICES.find((row) => row.id === id) || null : null
 }
 
 export default function MobileApp() {
   const location = useLocation()
   const navigate = useNavigate()
   const route = useMemo(() => viewFromPath(location.pathname), [location.pathname])
-  // A read-only case link is its own page on a phone too, not the Overview.
   const sharedCaseId = useMemo(() => {
     const match = /^\/batman\/shared\/([A-Za-z0-9_-]{4,})$/.exec(location.pathname || '')
     return match ? match[1] : null
   }, [location.pathname])
   const viewId = route.viewId === 'desktop' ? 'home' : route.viewId
-  const tab = tabFor(viewId)
-  const atTabRoot = TABS.some((row) => row.id === tab.id && row.path === location.pathname)
-  // Secondary screens (Crime, Bulletin…) have no bottom-tab home.
-  const tabHighlight = ['crime', 'bulletin', 'tools', 'forensics'].includes(viewId) ? null : tab.id
-  const [menu, setMenu] = useState(false)
-  const { close: closeMenu, dismiss: dismissMenu } = useSheetBack(menu, () => setMenu(false))
+  const sideTab = sideTabForView(viewId)
+  const isRootTab = Boolean(
+    ['home', 'ppn', 'alerts', 'profile'].includes(viewId)
+    || (sideTab && sideTab.views.includes(viewId)),
+  )
+  const [allOpen, setAllOpen] = useState(false)
+  const { close: closeAll } = useSheetBack(allOpen, () => setAllOpen(false))
   const theme = useMobileTheme()
-  const dark = theme === 'dark'
   const {
-    user, setWorkspaceTab, openMessages, unread, nativeSignIn,
+    user, setWorkspaceTab, unread, nativeSignIn,
     overlay, setOverlay, publicProfile, closePublicProfile, messengerOpen, closeMessages,
   } = useSuperMapAccount()
   useKeyboardInset()
@@ -120,14 +113,10 @@ export default function MobileApp() {
     navigate('/settings')
   }, [nativeSignIn, user, navigate])
 
-  // /settings is the account workspace with its Settings pane already open, not
-  // the Profile pane it would otherwise land on.
   useEffect(() => {
     if (viewId === 'settings') setWorkspaceTab('settings')
   }, [viewId, setWorkspaceTab])
 
-  // The first-run setup and the account sync live in the native shell, so the
-  // web view follows the look the phone remembers.
   useEffect(() => {
     if (!isNativeApp()) return undefined
     let alive = true
@@ -160,8 +149,6 @@ export default function MobileApp() {
     root.dataset.mobTheme = theme
     const meta = document.querySelector('meta[name="theme-color"]')
     if (meta) meta.setAttribute('content', theme === 'dark' ? '#141618' : '#f7f7f5')
-    // Inside the wrapper the status bar sits over the webview, so its text has
-    // to follow the phone shell's face: light text on dark, dark text on light.
     if (isNativeApp()) {
       import('@capacitor/status-bar')
         .then(({ StatusBar, Style }) => StatusBar.setStyle({
@@ -183,8 +170,8 @@ export default function MobileApp() {
     let listener = null
     const onBack = () => {
       if (!alive) return
-      if (menu) {
-        closeMenu()
+      if (allOpen) {
+        closeAll()
         return
       }
       if (publicProfile) {
@@ -199,11 +186,11 @@ export default function MobileApp() {
         closeMessages()
         return
       }
-      if (!atTabRoot) {
+      if (!isRootTab) {
         navigate(-1)
         return
       }
-      if (tab.id !== 'home') {
+      if (viewId !== 'home') {
         navigate('/dashboard')
         return
       }
@@ -222,13 +209,16 @@ export default function MobileApp() {
       alive = false
       if (listener) listener.remove()
     }
-  }, [atTabRoot, closeMenu, closePublicProfile, closeMessages, menu, messengerOpen, navigate, overlay, publicProfile, setOverlay, tab.id])
+  }, [allOpen, closeAll, closeMessages, closePublicProfile, isRootTab, messengerOpen, navigate, overlay, publicProfile, setOverlay, viewId])
 
   const title = useMemo(() => {
     if (viewId === 'home') return 'Good Palantir'
     if (BATMAN_VIEW_IDS.includes(viewId)) return doorTitle(viewId)
     const mode = visibleModes().find((row) => row.id.toLowerCase() === viewId)
     return mode?.label || {
+      ppn: 'PPN',
+      alerts: 'Alerts',
+      profile: 'Profile',
       'community-map': 'Maps',
       'osint-map': 'OSINT map',
       'conflict-map': 'Conflict map',
@@ -253,12 +243,15 @@ export default function MobileApp() {
     if (usesNativeScreen('thielbot') && viewId === 'thielbot') return <MobileThielBotNative />
     if (usesNativeScreen('handover') && viewId === 'handover') return <MobileHandoverNative />
     if (usesNativeScreen('search') && viewId === 'search-results') return <MobileSearchNative />
-    if (usesNativeScreen('news') && tab.id === 'news') return <MobileNewsNative />
-    if (usesNativeScreen('maps') && tab.id === 'maps') return <MobileMapsNative />
+    if (usesNativeScreen('news') && NEWS_VIEWS.some((row) => row.view === viewId)) return <MobileNewsNative />
+    if (usesNativeScreen('maps') && route.mapTool !== undefined) return <MobileMapsNative />
     if (usesNativeScreen('crime') && viewId === 'crime') return <MobileCrimeNative />
-    if (usesNativeScreen('bulletin') && viewId === 'bulletin') return <MobileBulletinNative />
+    if (usesNativeScreen('ppn') && viewId === 'ppn') return <MobileBulletinNative />
     if (usesNativeScreen('forensics') && viewId === 'forensics') return <MobileForensicsNative />
 
+    if (viewId === 'ppn') return <MobileBulletin />
+    if (viewId === 'alerts') return <MobileAlerts />
+    if (viewId === 'profile') return <MobileProfile />
     if (viewId === 'search-results') return <MobileSearch />
     if (viewId === 'handover') {
       return (
@@ -268,7 +261,6 @@ export default function MobileApp() {
       )
     }
     if (viewId === 'crime') return <MobileCrime />
-    if (viewId === 'bulletin') return <MobileBulletin />
     if (viewId === 'tools') return usesNativeScreen('tools') ? <MobileToolsNative /> : <MobileTools />
     if (viewId === 'forensics') return <div className="mob-bench mob-bench--dark"><ForensicsBench /></div>
     if (viewId === 'news-feeds') return <MobileNews />
@@ -293,11 +285,11 @@ export default function MobileApp() {
         </div>
       )
     }
-    if (tab.id === 'maps') return <MobileMaps viewId={viewId} />
-    if (tab.id === 'cases') {
+    if (route.mapTool !== undefined) return <MobileMaps viewId={viewId} />
+    if (viewId.startsWith('batman') || viewId === 'thielbot') {
       return usesNativeScreen('batman') ? <MobileBatmanNative view={viewId} /> : <MobileBatman view={viewId} />
     }
-    if (tab.id === 'account') return usesNativeScreen('settings') ? <MobileAccountNative /> : <MobileAccount />
+    if (viewId === 'settings' || viewId === 'accounts') return usesNativeScreen('settings') ? <MobileAccountNative /> : <MobileAccount />
     if (usesNativeScreen('home')) return <MobileHomeNative />
     return <MobileHome onOpen={(path) => navigate(path)} />
   }
@@ -316,45 +308,52 @@ export default function MobileApp() {
     )
   }
 
+  const atHomeRoot = viewId === 'home'
+  const showRootHeader = atHomeRoot || ['ppn', 'alerts', 'profile'].includes(viewId)
+
   return (
     <div className="mob-app">
-      <header className="mob-head">
-        {atTabRoot ? (
+      <header className={`mob-head${showRootHeader ? ' mob-head--minimal' : ''}`}>
+        {isRootTab && !atHomeRoot ? (
+          <button type="button" className="mob-back" aria-label="Back" onClick={() => navigate('/dashboard')}>‹</button>
+        ) : null}
+        {atHomeRoot ? (
           <span className="mob-head-mark">
             <img className="mob-head-logo" src={BRAND_LOGO_SRC} alt={BRAND_LOGO_ALT} />
           </span>
-        ) : (
-          <button type="button" className="mob-back" aria-label="Back" onClick={() => navigate(-1)}>‹</button>
-        )}
+        ) : null}
         <h1 className="mob-title">{title}</h1>
-        <button
-          type="button"
-          className="mob-msg-btn"
-          aria-label={unread > 0 ? `Messages, ${unread} unread` : 'Messages'}
-          title="Messages"
-          onClick={() => openMessages()}
-        >
-          <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false">
-            <path d="M1.5 2.5h13v9h-6.2L4.6 14v-2.5H1.5z" fill="currentColor" />
-          </svg>
-          {unread > 0 ? <span className="mob-msg-badge" aria-hidden="true">{unread > 9 ? '9+' : unread}</span> : null}
-        </button>
-        <button
-          type="button"
-          className="mob-theme-btn"
-          aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-          aria-pressed={dark}
-          title={dark ? 'Light mode' : 'Dark mode'}
-          onClick={() => setMobileTheme(dark ? 'light' : 'dark')}
-        >
-          <span aria-hidden="true">{THEME_GLYPH[dark ? 'dark' : 'light']}</span>
-        </button>
-        <button type="button" className="mob-menu-btn" aria-label="All screens" aria-expanded={menu} onClick={() => setMenu((open) => !open)}>⋯</button>
+        {showRootHeader ? (
+          <span className="mob-head-social">
+            <button
+              type="button"
+              className={`mob-social-btn${viewId === 'ppn' ? ' is-on' : ''}`}
+              aria-label={unread > 0 ? `PPN, ${unread} unread` : 'PPN'}
+              aria-current={viewId === 'ppn' ? 'page' : undefined}
+              title="PPN"
+              onClick={() => navigate('/ppn')}
+            >
+              <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true" focusable="false">
+                <path d="M1.5 2.5h13v9h-6.2L4.6 14v-2.5H1.5z" fill="currentColor" />
+              </svg>
+              {unread > 0 ? <span className="mob-msg-badge" aria-hidden="true">{unread > 9 ? '9+' : unread}</span> : null}
+            </button>
+            <button
+              type="button"
+              className={`mob-avatar-btn${viewId === 'profile' ? ' is-on' : ''}`}
+              aria-label={user ? `Profile, ${user.displayName || 'your account'}` : 'Profile'}
+              aria-current={viewId === 'profile' ? 'page' : undefined}
+              onClick={() => navigate('/profile')}
+            >
+              <span aria-hidden="true">{user?.emoji || '◈'}</span>
+            </button>
+          </span>
+        ) : null}
       </header>
 
-      {tab.id === 'maps' || tab.id === 'news' ? (
-        <nav className="mob-chips mob-subnav" aria-label={tab.id === 'maps' ? 'Map views' : 'News views'}>
-          {(tab.id === 'maps' ? MAP_TOOLS : NEWS_VIEWS).map((row) => (
+      {NEWS_VIEWS.some((row) => row.view === viewId) ? (
+        <nav className="mob-chips mob-subnav" aria-label="News views">
+          {NEWS_VIEWS.map((row) => (
             <button
               key={row.view}
               type="button"
@@ -374,52 +373,19 @@ export default function MobileApp() {
         </Suspense>
       </main>
 
-      <nav className="mob-tabs" aria-label="Sections">
-        {TABS.map((row) => (
-          <button
-            key={row.id}
-            type="button"
-            className={`mob-tab${row.id === tabHighlight ? ' is-on' : ''}`}
-            aria-current={row.id === tabHighlight ? 'page' : undefined}
-            onClick={() => navigate(row.path)}
-          >
-            <span className="mob-tab-icon" aria-hidden="true">
-              <XpIcon name={row.icon} size={20} />
-            </span>
-            <span className="mob-tab-label">{row.label}</span>
-          </button>
-        ))}
-      </nav>
+      <MobileBottomBar
+        activeId={choiceIdForView(viewId)}
+        allOpen={allOpen}
+        onSelect={(row) => navigate(row.path)}
+        onAllScreens={() => (allOpen ? closeAll() : setAllOpen(true))}
+      />
 
-      {menu ? (
-        <div className="mob-sheet-backdrop" role="presentation" onClick={closeMenu}>
-          <div className="mob-sheet" role="dialog" aria-label="All screens" onClick={(event) => event.stopPropagation()}>
-            <p className="mob-sheet-title">All screens</p>
-            <div className="mob-sheet-list">
-              {visibleModes().map((mode) => (
-                <button
-                  key={mode.id}
-                  type="button"
-                  className="mob-row mob-row--icon"
-                  onClick={() => {
-                  // Leave the sheet's history entry behind before navigating,
-                  // so its popstate cannot undo the destination.
-                  const path = pathFromMode(mode.id) || pathFromView(mode.id)
-                  // Replace the pushed sheet entry so it cannot swallow Back later.
-                  dismissMenu()
-                  navigate(path || '/dashboard', { replace: true })
-                }}
-                >
-                  <span className="mob-row-icon" aria-hidden="true">
-                    <XpIcon name={modeIcon(mode.id)} size={20} />
-                  </span>
-                  <span className="mob-row-title">{mode.label}</span>
-                </button>
-              ))}
-            </div>
-            <button type="button" className="mob-row mob-row--quiet" onClick={closeMenu}>Close</button>
-          </div>
-        </div>
+      {allOpen ? (
+        <AllScreensGrid
+          open
+          onClose={closeAll}
+          onNavigate={(path) => navigate(path)}
+        />
       ) : null}
     </div>
   )

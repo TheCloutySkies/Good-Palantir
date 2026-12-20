@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Draggable from 'react-draggable'
 import { useSuperMapAccount } from './SuperMapAccounts'
 import SystemEmojiButton from './SystemEmoji'
 import { personHandle, personTitle } from './accountIdentity'
-import { MAX_MEDIA_BYTES } from './chatMedia'
+import { MAX_FILE_BYTES, MAX_VOICE_MS } from './chatMedia'
 import { mediaReady } from './firebaseClient'
 import { ago, countdownText, presenceLabel, presenceValue, when } from './messageBits'
 import { palsOf } from './pals'
@@ -20,10 +20,12 @@ import {
   joinPublicRoom,
   loadUserProfile,
   markConversationRead,
+  muteConversation,
   openDirectConversation,
   recountUnread,
   searchDiscoverableUsers,
   sendConversationMessage,
+  pinConversation,
   setConversationBox,
   setConversationTimer,
   setTyping,
@@ -35,7 +37,10 @@ import {
   TYPING_LIVE_MS,
 } from './socialData'
 import { raiseError } from '../../lib/xpErrors'
+import { decryptForUser } from '../social/e2eeClient'
+import { notifyPushInBackground } from '../../lib/push'
 import { isIosNativeApp } from '../../lib/nativePlatform'
+import { subscribeStorageBudget } from '../../lib/storageBudget'
 import MobileMessengerNative from '../../mobile/MobileMessengerNative'
 import './msn.css'
 
@@ -301,6 +306,216 @@ function bodyWithLinks(body) {
   return parts
 }
 
+/**
+ * One conversation row: left swipe reveals Mute, Archive and Delete; right swipe
+ * pins or unpins; a long press opens the same menu as the ⋯ button. The menu
+ * stays as the visible fallback, so gestures are never the only path.
+ */
+const SWIPE_ACTION_W = 62
+
+function ChatSwipeRow({ row, userId, menuOpen, onToggleMenu, onAction, children }) {
+  const pinned = Boolean(userId && row.pinned?.[userId])
+  const muted = Boolean(userId && row.muted?.[userId])
+  const archived = row.box?.[userId] === 'archived'
+  const [offset, setOffset] = useState(0)
+  const [openLeft, setOpenLeft] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const startRef = useRef(null)
+  const pressTimer = useRef(null)
+  const movedRef = useRef(false)
+  const longRef = useRef(false)
+  const offsetRef = useRef(0)
+  const openRef = useRef(false)
+  const width = SWIPE_ACTION_W * 3
+
+  useEffect(() => {
+    offsetRef.current = offset
+  }, [offset])
+  useEffect(() => {
+    openRef.current = openLeft
+  }, [openLeft])
+  useEffect(() => () => {
+    if (pressTimer.current) window.clearTimeout(pressTimer.current)
+  }, [])
+
+  function cancelPress() {
+    if (pressTimer.current) {
+      window.clearTimeout(pressTimer.current)
+      pressTimer.current = null
+    }
+  }
+
+  function close() {
+    setOpenLeft(false)
+    setOffset(0)
+  }
+
+  function down(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    // Controls inside the row keep their own taps; dragging starts on the row
+    // body, not on the picture or the ⋯ button.
+    if (event.target.closest?.('.msn-row-pic, .msn-row-more, .msn-row-menu')) return
+    startRef.current = { x: event.clientX, y: event.clientY, base: openRef.current ? -width : 0 }
+    movedRef.current = false
+    longRef.current = false
+    setDragging(true)
+    cancelPress()
+    pressTimer.current = window.setTimeout(() => {
+      if (movedRef.current) return
+      longRef.current = true
+      onToggleMenu?.()
+    }, 520)
+  }
+
+  function move(event) {
+    const start = startRef.current
+    if (!start) return
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    if (!movedRef.current) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+      if (Math.abs(dy) > Math.abs(dx)) {
+        // Vertical scroll: let the list move, and forget the press.
+        startRef.current = null
+        cancelPress()
+        setDragging(false)
+        setOffset(start.base)
+        return
+      }
+      movedRef.current = true
+      cancelPress()
+    }
+    if (event.cancelable) event.preventDefault()
+    let next = start.base + dx
+    if (next > 54) next = 54 + (next - 54) * 0.25
+    if (next < -width - 14) next = -width - 14 + (next + width + 14) * 0.25
+    setOffset(next)
+  }
+
+  function up() {
+    const start = startRef.current
+    startRef.current = null
+    cancelPress()
+    setDragging(false)
+    if (!start) return
+    const current = offsetRef.current
+    const swipeRight = current - start.base
+    if (longRef.current) {
+      setOffset(openRef.current ? -width : 0)
+      return
+    }
+    if (!movedRef.current) return
+    if (swipeRight > 44 && !openRef.current) {
+      onAction?.('pin')
+      close()
+      return
+    }
+    if (current <= -width * 0.55) {
+      setOpenLeft(true)
+      setOffset(-width)
+      return
+    }
+    close()
+  }
+
+  return (
+    <div
+      className={`msn-swipe${openLeft ? ' is-open' : ''}${dragging ? ' is-dragging' : ''}`}
+      onPointerDown={down}
+      onPointerMove={move}
+      onPointerUp={up}
+      onPointerCancel={up}
+      onClickCapture={(event) => {
+        if (movedRef.current) {
+          movedRef.current = false
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }}
+    >
+      <div className="msn-swipe-actions" aria-hidden={!openLeft}>
+        <button
+          type="button"
+          tabIndex={openLeft ? 0 : -1}
+          onClick={() => { close(); onAction?.('mute') }}
+        >
+          {muted ? 'Unmute' : 'Mute'}
+        </button>
+        <button
+          type="button"
+          tabIndex={openLeft ? 0 : -1}
+          onClick={() => { close(); onAction?.('archive') }}
+        >
+          {archived ? 'Unarchive' : 'Archive'}
+        </button>
+        <button
+          type="button"
+          tabIndex={openLeft ? 0 : -1}
+          className="is-danger"
+          onClick={() => { close(); onAction?.('delete') }}
+        >
+          Delete
+        </button>
+      </div>
+      <div
+        className="msn-swipe-canvas"
+        style={{ transform: `translateX(${offset}px)`, transition: dragging ? 'none' : 'transform 180ms ease' }}
+      >
+        {children}
+        {pinned || muted ? (
+          <span className="msn-row-flags" aria-hidden="true">
+            {pinned ? <span className="msn-flag">Pinned</span> : null}
+            {muted ? <span className="msn-flag">Muted</span> : null}
+          </span>
+        ) : null}
+        {menuOpen ? (
+          <div className="msn-row-menu" role="menu">
+            <button type="button" role="menuitem" onClick={() => { onToggleMenu?.(); onAction?.('pin') }}>
+              {pinned ? 'Unpin' : 'Pin to top'}
+            </button>
+            <button type="button" role="menuitem" onClick={() => { onToggleMenu?.(); onAction?.('mute') }}>
+              {muted ? 'Unmute' : 'Mute'}
+            </button>
+            <button type="button" role="menuitem" onClick={() => { onToggleMenu?.(); onAction?.('archive') }}>
+              {archived ? 'Unarchive' : 'Archive'}
+            </button>
+            <button type="button" role="menuitem" onClick={() => { onToggleMenu?.(); onAction?.('delete') }}>
+              Delete
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+/** The bubble text: plaintext as stored, or decrypted for this account. */
+function MessageText({ message, user }) {
+  const [result, setResult] = useState(null)
+  useEffect(() => {
+    if (!message.e2ee) return undefined
+    let alive = true
+    decryptForUser(user, message.e2ee).then((decrypted) => {
+      if (alive) setResult(decrypted || { ok: false, missingKey: true })
+    }).catch(() => {
+      if (alive) setResult({ ok: false, missingKey: true })
+    })
+    return () => { alive = false }
+  }, [message.e2ee, user])
+  if (!message.e2ee) {
+    return message.body ? <p className="msn-text">{bodyWithLinks(message.body)}</p> : null
+  }
+  if (!result) return <p className="msn-text msn-text--locked">Decrypting…</p>
+  if (!result.ok) {
+    return (
+      <p className="msn-text msn-text--locked" title="Restore your encryption key with the vault passcode in Settings to read this message.">
+        Encrypted message · encrypted for another key
+      </p>
+    )
+  }
+  return result.text ? <p className="msn-text">{bodyWithLinks(result.text)}</p> : null
+}
+
 export default function MsnMessenger() {
   const navigate = useNavigate()
   const account = useSuperMapAccount()
@@ -316,10 +531,14 @@ export default function MsnMessenger() {
   const [burst, setBurst] = useState('')
   const [photo, setPhoto] = useState(null)
   const [photoError, setPhotoError] = useState('')
+  const [budget, setBudget] = useState(null)
+  const voiceTimerRef = useRef(null)
   const [typingUids, setTypingUids] = useState([])
   const [taglineDraft, setTaglineDraft] = useState(null)
   const [menu, setMenu] = useState(null)
   const [rowMenuId, setRowMenuId] = useState(null)
+  const [undo, setUndo] = useState(null)
+  const undoTimerRef = useRef(null)
   const [addOpen, setAddOpen] = useState(false)
   const [find, setFind] = useState('')
   const [people, setPeople] = useState([])
@@ -370,8 +589,15 @@ export default function MsnMessenger() {
     try { window.localStorage.setItem('supermap.messenger.typing', typingOn ? '1' : '0') } catch { /* private mode */ }
   }, [typingOn])
   useEffect(() => () => {
+    if (voiceTimerRef.current) window.clearTimeout(voiceTimerRef.current)
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
     try { voiceRecorderRef.current?.stop?.() } catch { /* not recording */ }
   }, [])
+
+  useEffect(() => {
+    if (!user) { setBudget(null); return undefined }
+    return subscribeStorageBudget(user, setBudget)
+  }, [user])
 
   useEffect(() => {
     if (!messageDraft?.uid || !user?.uid) return undefined
@@ -467,8 +693,12 @@ export default function MsnMessenger() {
   const chatTitle = isDirect ? (other ? personTitle(other) : '') : (active?.name || 'Chat')
 
   const knownIds = new Set(conversations.map((row) => row.id))
-  const inboxAll = conversations.filter((row) => (row.box?.[user?.uid] || 'inbox') !== 'archived' && row.box?.[user?.uid] !== 'deleted')
+  const isPinned = (row) => Boolean(user?.uid && row.pinned?.[user.uid])
+  const inboxAll = conversations
+    .filter((row) => (row.box?.[user?.uid] || 'inbox') !== 'archived' && row.box?.[user?.uid] !== 'deleted')
+    .sort((a, b) => (Number(isPinned(b)) - Number(isPinned(a))) || ((b.updatedAtMs || 0) - (a.updatedAtMs || 0)))
   const inbox = inboxAll.filter((row) => row.requests?.[user?.uid] !== true)
+  const pinnedCount = inbox.filter(isPinned).length
   const requestRows = inboxAll.filter((row) => row.requests?.[user?.uid] === true)
   const archived = conversations.filter((row) => row.box?.[user?.uid] === 'archived')
   const liveMessages = messages
@@ -516,6 +746,66 @@ export default function MsnMessenger() {
     if (box === 'deleted' && id === activeId) {
       setPickedId(null)
       setActivePerson(null)
+    }
+  }
+
+  /** Every chat action offers Undo for five seconds, newest action first. */
+  function offerUndo(label, run) {
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
+    setUndo({ label, run })
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndo(null)
+      undoTimerRef.current = null
+    }, 5000)
+  }
+
+  async function runUndo() {
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
+    undoTimerRef.current = null
+    const pending = undo
+    setUndo(null)
+    if (!pending) return
+    try {
+      await pending.run()
+    } catch (error) {
+      setSendError(error?.message || 'Could not undo that.')
+    }
+  }
+
+  /** Swipe, long press and the ⋯ menu all land here. */
+  async function chatAction(row, action) {
+    if (!row?.id || !user?.uid) return
+    const uid = user.uid
+    const boxNow = row.box?.[uid] || 'inbox'
+    const pinnedNow = Boolean(row.pinned?.[uid])
+    const mutedNow = Boolean(row.muted?.[uid])
+    setRowMenuId(null)
+    if (action === 'pin') {
+      await pinConversation(row.id, uid, !pinnedNow).catch(() => {})
+      offerUndo(pinnedNow ? 'Chat unpinned' : 'Chat pinned', () => pinConversation(row.id, uid, pinnedNow))
+      return
+    }
+    if (action === 'mute') {
+      await muteConversation(row.id, uid, !mutedNow).catch(() => {})
+      offerUndo(mutedNow ? 'Chat unmuted' : 'Chat muted', () => muteConversation(row.id, uid, mutedNow))
+      return
+    }
+    if (action === 'archive') {
+      const next = boxNow === 'archived' ? 'inbox' : 'archived'
+      await setBox(row.id, next)
+      offerUndo(next === 'archived' ? 'Chat archived' : 'Chat unarchived', () => setConversationBox(row.id, uid, boxNow).catch(() => {}))
+      return
+    }
+    if (action === 'delete') {
+      await setBox(row.id, 'deleted')
+      offerUndo('Chat deleted', async () => {
+        await setConversationBox(row.id, uid, boxNow === 'deleted' ? 'inbox' : boxNow).catch(() => {})
+        const partnerUid = row.memberUids?.find((id) => id !== uid)
+        if (partnerUid && row.kind !== 'group' && row.kind !== 'room') {
+          const person = row.members?.[partnerUid] || {}
+          choose({ ...person, uid: partnerUid })
+        }
+      })
     }
   }
 
@@ -632,6 +922,18 @@ export default function MsnMessenger() {
       setPickedId(result.id)
       if (photoRef.current) photoRef.current.value = ''
       if (fileRef.current) fileRef.current.value = ''
+      // A message to a DM or private group wakes the other devices; the server
+      // checks membership and mute, and a failed push never undoes the send.
+      if (conversation.kind !== 'room') {
+        notifyPushInBackground(user, {
+          type: 'message',
+          title: String(user.displayName || 'New message'),
+          body: text || (photo ? 'Photo' : file ? `File: ${file.name || 'Attachment'}` : voice ? 'Voice note' : 'New message'),
+          conversationId: result.id || conversation.id,
+          recipientUids: (conversation.memberUids || []).filter((id) => id && id !== user.uid),
+          route: '/ppn',
+        })
+      }
     } else {
       setSendError(result.error || 'Could not send')
       raiseError('Message not sent', result.error || 'The message did not go through.')
@@ -643,8 +945,13 @@ export default function MsnMessenger() {
     setFile(null)
     setPhotoError('')
     if (!next) return
-    if (next.size > MAX_MEDIA_BYTES) {
-      setPhotoError(`Keep attachments under ${Math.round(MAX_MEDIA_BYTES / 1048576)} MB.`)
+    if (!/^(image|audio|video|text|application)\//i.test(next.type || '')) {
+      setPhotoError('That file type is not supported.')
+      event.target.value = ''
+      return
+    }
+    if (next.size > MAX_FILE_BYTES) {
+      setPhotoError(`Keep attachments under ${Math.round(MAX_FILE_BYTES / 1024)} KB.`)
       event.target.value = ''
       return
     }
@@ -656,27 +963,40 @@ export default function MsnMessenger() {
       try { voiceRecorderRef.current?.stop?.() } catch { /* already stopped */ }
       return
     }
+    if (budget && !budget.canUpload) {
+      setPhotoError(budget.message || 'Uploads are paused.')
+      return
+    }
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setPhotoError('Voice notes need a browser with a microphone.')
       return
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const recorder = new MediaRecorder(stream)
+      let recorder
+      try {
+        recorder = new MediaRecorder(stream, { audioBitsPerSecond: 32000 })
+      } catch {
+        recorder = new MediaRecorder(stream)
+      }
       voiceChunksRef.current = []
       voiceStartedRef.current = Date.now()
       recorder.ondataavailable = (event) => { if (event.data && event.data.size) voiceChunksRef.current.push(event.data) }
       recorder.onstop = () => {
+        if (voiceTimerRef.current) { window.clearTimeout(voiceTimerRef.current); voiceTimerRef.current = null }
         const blob = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
         stream.getTracks().forEach((track) => track.stop())
         setRecording(false)
         if (!blob.size) return
         const note = new File([blob], 'Voice note.webm', { type: blob.type || 'audio/webm' })
-        note.durationMs = Date.now() - voiceStartedRef.current
+        note.durationMs = Math.min(MAX_VOICE_MS, Date.now() - voiceStartedRef.current)
         setVoice(note)
       }
       voiceRecorderRef.current = recorder
       recorder.start()
+      voiceTimerRef.current = window.setTimeout(() => {
+        try { recorder.stop() } catch { /* already stopped */ }
+      }, MAX_VOICE_MS)
       setRecording(true)
       setPhotoError('')
     } catch {
@@ -761,9 +1081,9 @@ export default function MsnMessenger() {
       event.target.value = ''
       return
     }
-    if (file.size > MAX_MEDIA_BYTES) {
-      setPhotoError(`Keep the photo under ${Math.round(MAX_MEDIA_BYTES / 1048576)} MB.`)
-      raiseError('Photo too large', `Keep the photo under ${Math.round(MAX_MEDIA_BYTES / 1048576)} MB.`)
+    if (file.size > 30 * 1024 * 1024) {
+      setPhotoError('Pick a photo under 30 MB; it will be compressed before upload.')
+      raiseError('Photo too large', 'Pick a photo under 30 MB.')
       setPhoto(null)
       event.target.value = ''
       return
@@ -841,11 +1161,29 @@ export default function MsnMessenger() {
         { label: 'Appear Offline', checked: presence === 'incognito', onSelect: () => setMyPresence('incognito') },
         { label: 'Offline', checked: presence === 'offline', onSelect: () => setMyPresence('offline') },
         {
+          label: active?.pinned?.[user?.uid] ? 'Unpin this chat' : 'Pin this chat',
+          disabled: !active || !conversations.some((row) => row.id === activeId),
+          onSelect: () => chatAction(conversations.find((row) => row.id === activeId) || active, 'pin'),
+        },
+        {
+          label: active?.muted?.[user?.uid] ? 'Unmute this chat' : 'Mute this chat',
+          disabled: !active || !conversations.some((row) => row.id === activeId),
+          onSelect: () => chatAction(conversations.find((row) => row.id === activeId) || active, 'mute'),
+        },
+        {
           label: active?.box?.[user?.uid] === 'archived' ? 'Unarchive this chat' : 'Archive this chat',
           disabled: !active,
-          onSelect: () => setBox(activeId, active?.box?.[user?.uid] === 'archived' ? 'inbox' : 'archived'),
+          onSelect: () => (conversations.some((row) => row.id === activeId)
+            ? chatAction(conversations.find((row) => row.id === activeId) || active, 'archive')
+            : setBox(activeId, active?.box?.[user?.uid] === 'archived' ? 'inbox' : 'archived')),
         },
-        { label: 'Delete this chat', disabled: !active, onSelect: () => setBox(activeId, 'deleted') },
+        {
+          label: 'Delete this chat',
+          disabled: !active,
+          onSelect: () => (conversations.some((row) => row.id === activeId)
+            ? chatAction(conversations.find((row) => row.id === activeId) || active, 'delete')
+            : setBox(activeId, 'deleted')),
+        },
       ],
     },
     {
@@ -1001,13 +1339,32 @@ export default function MsnMessenger() {
               </div>
             ) : null}
 
-            {tab === 'chats' ? inbox.map((row) => {
+            {tab === 'chats' && pinnedCount > 0 && inbox.slice(0, pinnedCount).some(isPinned) ? (
+              <p className="msn-group-caption">Pinned</p>
+            ) : null}
+            {tab === 'chats' ? inbox.map((row, rowIndex) => {
               const kind = ['group', 'room'].includes(row.kind) ? row.kind : 'dm'
               const unread = row.unread?.[user.uid] || 0
+              const pinnedRow = isPinned(row)
+              const showPinnedBreak = !pinnedRow && rowIndex === pinnedCount && pinnedCount > 0 && inbox.slice(0, pinnedCount).some(isPinned)
+              const wrap = (node) => (
+                <React.Fragment key={row.id}>
+                  {showPinnedBreak ? <p className="msn-group-caption">All chats</p> : null}
+                  <ChatSwipeRow
+                    row={row}
+                    userId={user.uid}
+                    menuOpen={rowMenuId === row.id}
+                    onToggleMenu={() => setRowMenuId(rowMenuId === row.id ? null : row.id)}
+                    onAction={(action) => chatAction(row, action)}
+                  >
+                    {node}
+                  </ChatSwipeRow>
+                </React.Fragment>
+              )
               if (kind !== 'dm') {
                 const memberCount = row.memberUids?.length || 0
-                return (
-                  <div key={row.id} className={`msn-row${row.id === activeId ? ' is-active' : ''}`}>
+                return wrap(
+                  <div className={`msn-row${row.id === activeId ? ' is-active' : ''}`}>
                     <span className="msn-row-status" aria-hidden="true">{kind === 'room' ? '🌐' : '👥'}</span>
                     <button
                       type="button"
@@ -1021,15 +1378,24 @@ export default function MsnMessenger() {
                       <span className="msn-row-name">
                         {row.name || (kind === 'room' ? 'Public room' : 'Group chat')}
                         <em className="msn-row-status-word">({kind === 'room' ? `public · ${memberCount}` : `${memberCount} members`})</em>
-                        {unread > 0 ? <span className="msn-unread" aria-label={`${unread} unread`} /> : null}
+                        {unread > 0 && !row.muted?.[user.uid] ? <span className="msn-unread" aria-label={`${unread} unread`} /> : null}
                       </span>
                       <span className="msn-row-tagline">{row.description || row.lastSender || row.emoji || ''}</span>
                       <span className="msn-row-preview">{row.lastBody || 'Start of the conversation'}</span>
                     </button>
                     <span className="msn-row-tail">
                       {row.updatedAtMs ? <time>{ago(row.updatedAtMs)}</time> : null}
+                      <button
+                        type="button"
+                        className="msn-row-more"
+                        aria-label={`Options for ${row.name || 'chat'}`}
+                        aria-expanded={rowMenuId === row.id}
+                        onClick={() => setRowMenuId(rowMenuId === row.id ? null : row.id)}
+                      >
+                        ⋯
+                      </button>
                     </span>
-                  </div>
+                  </div>,
                 )
               }
               const partnerUid = row.memberUids?.find((id) => id !== user?.uid)
@@ -1037,8 +1403,8 @@ export default function MsnMessenger() {
               const profile = profiles[partnerUid] || person
               const preview = row.lastBody || 'Start of the conversation'
               const name = personTitle({ ...person, uid: partnerUid })
-              return (
-                <div key={row.id} className={`msn-row${row.id === activeId ? ' is-active' : ''}`}>
+              return wrap(
+                <div className={`msn-row${row.id === activeId ? ' is-active' : ''}`}>
                   <MsnStatus presence={profile?.presence} className="msn-row-status" />
                   <button
                     type="button"
@@ -1052,7 +1418,7 @@ export default function MsnMessenger() {
                     <span className="msn-row-name">
                       {name}
                       <em className="msn-row-status-word">({presenceLabel(profile?.presence)})</em>
-                      {unread > 0 ? <span className="msn-unread" aria-label={`${unread} unread`} /> : null}
+                      {unread > 0 && !row.muted?.[user.uid] ? <span className="msn-unread" aria-label={`${unread} unread`} /> : null}
                     </span>
                     <span className="msn-row-tagline">{String(profile?.bulletinTagline || '').trim() || personHandle({ ...person, uid: partnerUid })}</span>
                     <span className="msn-row-preview">{preview}</span>
@@ -1069,13 +1435,7 @@ export default function MsnMessenger() {
                       ⋯
                     </button>
                   </span>
-                  {rowMenuId === row.id ? (
-                    <div className="msn-row-menu" role="menu">
-                      <button type="button" role="menuitem" onClick={() => setBox(row.id, 'archived')}>Archive</button>
-                      <button type="button" role="menuitem" onClick={() => setBox(row.id, 'deleted')}>Delete</button>
-                    </div>
-                  ) : null}
-                </div>
+                </div>,
               )
             }) : null}
 
@@ -1148,8 +1508,8 @@ export default function MsnMessenger() {
                         <span className="msn-row-preview">{row.lastBody || 'Archived chat'}</span>
                       </button>
                       <span className="msn-row-tail">
-                        <button type="button" className="msn-row-more" aria-label={`Restore ${name}`} onClick={() => setBox(row.id, 'inbox')}>↩</button>
-                        <button type="button" className="msn-row-more" aria-label={`Delete ${name}`} onClick={() => setBox(row.id, 'deleted')}>✕</button>
+                        <button type="button" className="msn-row-more" aria-label={`Restore ${name}`} onClick={() => chatAction(row, 'archive')}>↩</button>
+                        <button type="button" className="msn-row-more" aria-label={`Delete ${name}`} onClick={() => chatAction(row, 'delete')}>✕</button>
                       </span>
                     </div>
                   )
@@ -1186,8 +1546,8 @@ export default function MsnMessenger() {
               <button
                 type="button"
                 className="msn-tool"
-                title={mediaReady ? 'Send a photo' : 'Photos need the live account database'}
-                disabled={!mediaReady}
+                title={!mediaReady ? 'Photos need the live account database' : (budget && !budget.canUpload ? budget.message : 'Send a photo')}
+                disabled={!mediaReady || Boolean(budget && !budget.canUpload)}
                 onClick={() => photoRef.current?.click()}
               >
                 <span aria-hidden="true">▤</span> Send Files
@@ -1333,7 +1693,7 @@ export default function MsnMessenger() {
                                   ▤ {message.media.name || 'Attachment'}
                                 </a>
                               ) : null}
-                              {message.body ? <p className="msn-text">{bodyWithLinks(message.body)}</p> : null}
+                              {message.body || message.e2ee ? <MessageText key={message.id} message={message} user={user} /> : null}
                               {reactions.length ? (
                                 <div className="msn-reactions">
                                   {reactions.map(([emoji, uids]) => (
@@ -1451,8 +1811,9 @@ export default function MsnMessenger() {
                 <button
                   type="button"
                   className={`msn-fmt${recording ? ' is-recording' : ''}`}
-                  title={recording ? 'Stop and attach the voice note' : 'Record a voice note'}
+                  title={recording ? 'Stop and attach the voice note' : (!mediaReady ? 'Voice notes need the live account database' : (budget && !budget.canUpload ? budget.message : 'Record a voice note'))}
                   aria-pressed={recording}
+                  disabled={!mediaReady || (!recording && Boolean(budget && !budget.canUpload))}
                   onClick={toggleVoice}
                 >
                   {recording ? '■' : '♪'}
@@ -1461,8 +1822,8 @@ export default function MsnMessenger() {
                 <button
                   type="button"
                   className="msn-fmt"
-                  title={mediaReady ? 'Send a photo' : 'Photos need the live account database'}
-                  disabled={!mediaReady}
+                  title={!mediaReady ? 'Photos need the live account database' : (budget && !budget.canUpload ? budget.message : 'Send a photo')}
+                  disabled={!mediaReady || Boolean(budget && !budget.canUpload)}
                   onClick={() => photoRef.current?.click()}
                 >
                   ▣
@@ -1470,8 +1831,8 @@ export default function MsnMessenger() {
                 <button
                   type="button"
                   className="msn-fmt"
-                  title={mediaReady ? 'Send a file' : 'Files need the live account database'}
-                  disabled={!mediaReady}
+                  title={!mediaReady ? 'Files need the live account database' : (budget && !budget.canUpload ? budget.message : 'Send a file')}
+                  disabled={!mediaReady || Boolean(budget && !budget.canUpload)}
                   onClick={() => fileRef.current?.click()}
                 >
                   ▤
@@ -1512,6 +1873,7 @@ export default function MsnMessenger() {
                 {file ? <span className="msn-chip">{file.name} attached</span> : null}
                 {voice ? <span className="msn-chip">Voice note attached</span> : null}
                 {recording ? <span className="msn-chip msn-chip--live">Recording… press ■ to attach</span> : null}
+                {budget && budget.paused ? <span className="msn-chip">{budget.message}</span> : null}
                 <label className="msn-field">
                   Timer
                   <select
@@ -1676,6 +2038,12 @@ export default function MsnMessenger() {
               </div>
             </div>
           </div>
+        </div>
+      ) : null}
+      {undo ? (
+        <div className="msn-undo" role="status" aria-live="polite">
+          <span>{undo.label}</span>
+          <button type="button" onClick={runUndo}>Undo</button>
         </div>
       ) : null}
     </div>

@@ -1,30 +1,35 @@
-import { Suspense, lazy } from 'react'
+import { Suspense, lazy, useMemo } from 'react'
 import CommunityMapView from '../components/CommunityMapView'
 import MapView from '../components/MapView'
 import LoadingBar from '../components/LoadingBar'
 import { DEFAULT_LAYER_TOGGLES } from '../constants'
 
 const PrintMap = lazy(() => import('../components/PrintMapView'))
+const noop = () => {}
 
 function LiveMap({ viewId }) {
-  const layerToggles = {
+  const layerToggles = useMemo(() => ({
     ...DEFAULT_LAYER_TOGGLES,
     milAircraft: viewId === 'conflict-map' || viewId === 'osint-map',
     milShips: viewId === 'conflict-map' || viewId === 'osint-map',
     ukraineFrontline: viewId === 'conflict-map',
     noaaRadar: viewId === 'explore-map',
-  }
+  }), [viewId])
+  const chromePrefs = useMemo(() => ({
+    weather: viewId === 'explore-map',
+    coords: true,
+  }), [viewId])
   return (
     <MapView
       activeView={viewId}
       basemapId="arcgis-topo"
       layerToggles={layerToggles}
-      chromePrefs={{ weather: viewId === 'explore-map', coords: true }}
-      onLoadingChange={() => {}}
-      onChromeChange={() => {}}
-      onToggleLayers={() => {}}
-      onOverpassResults={() => {}}
-      onEnableDraw={() => {}}
+      chromePrefs={chromePrefs}
+      onLoadingChange={noop}
+      onChromeChange={noop}
+      onToggleLayers={noop}
+      onOverpassResults={noop}
+      onEnableDraw={noop}
     />
   )
 }

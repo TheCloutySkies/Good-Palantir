@@ -295,7 +295,11 @@ public class GoodPhonePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func presentTools(_ call: CAPPluginCall) {
         let store = GoodToolsStore.shared
-        let next = GoodToolsData.parse(tools: call.getArray("tools"), sections: call.getArray("sections"))
+        let next = GoodToolsData.parse(
+            tools: call.getArray("tools"),
+            sections: call.getArray("sections"),
+            secureDropRaw: call.getObject("secureDrop")
+        )
         DispatchQueue.main.async { store.data = next }
         store.onAction = { [weak self] action in
             self?.notifyListeners("toolsAction", data: action)
@@ -308,13 +312,17 @@ public class GoodPhonePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func updateTools(_ call: CAPPluginCall) {
+        let old = GoodToolsStore.shared.data
+        var next = old
         if call.getArray("tools") != nil || call.getArray("sections") != nil {
-            let old = GoodToolsStore.shared.data
             let tools: [Any] = call.getArray("tools")?.map { $0 as Any } ?? old.tools.map { $0.raw as Any }
             let sections: [Any] = call.getArray("sections")?.map { $0 as Any } ?? old.sections.map { $0.raw as Any }
-            let next = GoodToolsData.parse(tools: tools, sections: sections)
-            DispatchQueue.main.async { GoodToolsStore.shared.data = next }
+            next = GoodToolsData.parse(tools: tools, sections: sections)
         }
+        if let raw = call.getObject("secureDrop") {
+            next.secureDrop = GoodSecureDropData.parse(raw)
+        }
+        DispatchQueue.main.async { GoodToolsStore.shared.data = next }
         call.resolve()
     }
 
@@ -712,9 +720,39 @@ func gpBool(_ value: Any?) -> Bool {
 func gpJSONObject(_ value: Any?) -> [String: Any]? {
     guard let value else { return nil }
     if let dict = value as? [String: Any] { return dict }
+    // Capacitor 9 hands arrays and objects over as `[String: JSValue]` /
+    // `[JSValue]`. A value-typed cast to `[String: Any]` fails invariance, so
+    // the boxed dictionary is unwrapped key by key.
+    if let dict = value as? [String: JSValue] {
+        var out: [String: Any] = [:]
+        for (key, item) in dict { out[key] = item }
+        return out
+    }
+    if let dict = value as? NSDictionary {
+        var out: [String: Any] = [:]
+        for (key, item) in dict {
+            if let name = key as? String { out[name] = item }
+        }
+        return out
+    }
     guard JSONSerialization.isValidJSONObject(value) else { return nil }
     guard let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+}
+
+/// Every element of a bridge array as a plain dictionary, whether it arrived
+/// as `[String: Any]`, `[String: JSValue]` or `NSDictionary`.
+func gpDictionaryArray(_ raw: [Any]?) -> [[String: Any]] {
+    guard let raw else { return [] }
+    return raw.compactMap { item in
+        if let dict = item as? [String: Any] { return dict }
+        if let dict = item as? [String: JSValue] {
+            var out: [String: Any] = [:]
+            for (key, value) in dict { out[key] = value }
+            return out
+        }
+        return gpJSONObject(item)
+    }
 }
 
 func gpDateText(_ ms: Double?) -> String {
@@ -1041,14 +1079,36 @@ struct GoodSection: Identifiable {
     }
 }
 
+struct GoodSecureDropData: Equatable {
+    var signedIn = false
+    var canUpload = false
+    var message = ""
+    var link = ""
+    var error = ""
+    var busy = false
+
+    static func parse(_ raw: [String: Any]?) -> GoodSecureDropData {
+        guard let raw else { return GoodSecureDropData() }
+        return GoodSecureDropData(
+            signedIn: gpBool(raw["signedIn"]),
+            canUpload: raw["canUpload"] == nil ? gpBool(raw["signedIn"]) : gpBool(raw["canUpload"]),
+            message: gpString(raw["message"]),
+            link: gpString(raw["link"]),
+            error: gpString(raw["error"]),
+            busy: gpBool(raw["busy"])
+        )
+    }
+}
+
 struct GoodToolsData {
     let tools: [GoodTool]
     let sections: [GoodSection]
+    var secureDrop = GoodSecureDropData()
 
     static let empty = GoodToolsData(tools: [], sections: [])
 
-    static func parse(tools toolRaw: [Any]?, sections sectionRaw: [Any]?) -> GoodToolsData {
-        let tools = (toolRaw as? [[String: Any]] ?? []).enumerated().compactMap { index, dict -> GoodTool? in
+    static func parse(tools toolRaw: [Any]?, sections sectionRaw: [Any]?, secureDropRaw: [String: Any]? = nil) -> GoodToolsData {
+        let tools = gpDictionaryArray(toolRaw).enumerated().compactMap { index, dict -> GoodTool? in
             let title = gpString(dict["title"])
             guard !title.isEmpty else { return nil }
             let id = gpString(dict["id"]).isEmpty ? "tool-\(index)" : gpString(dict["id"])
@@ -1062,9 +1122,9 @@ struct GoodToolsData {
                 raw: dict
             )
         }
-        let sections = (sectionRaw as? [[String: Any]] ?? []).enumerated().compactMap { index, dict -> GoodSection? in
+        let sections = gpDictionaryArray(sectionRaw).enumerated().compactMap { index, dict -> GoodSection? in
             let title = gpString(dict["title"])
-            let items = (dict["items"] as? [[String: Any]] ?? []).enumerated().map { itemIndex, item in
+            let items = gpDictionaryArray(dict["items"] as? [Any]).enumerated().map { itemIndex, item in
                 GoodLink(
                     id: "\(index)-\(itemIndex)",
                     name: gpString(item["name"]),
@@ -1077,7 +1137,9 @@ struct GoodToolsData {
             let id = gpString(dict["id"]).isEmpty ? "section-\(index)" : gpString(dict["id"])
             return GoodSection(id: id, title: title, links: items, raw: dict)
         }
-        return GoodToolsData(tools: tools, sections: sections)
+        var data = GoodToolsData(tools: tools, sections: sections)
+        data.secureDrop = GoodSecureDropData.parse(secureDropRaw)
+        return data
     }
 }
 
@@ -1279,6 +1341,23 @@ struct GoodMessage: Identifiable, Equatable {
     }
 }
 
+struct GoodUploadBudget: Equatable {
+    var canUpload: Bool = true
+    var paused: Bool = false
+    var ownerOverride: Bool = false
+    var message: String = ""
+
+    static func parse(_ raw: [String: Any]?) -> GoodUploadBudget {
+        guard let raw else { return GoodUploadBudget() }
+        return GoodUploadBudget(
+            canUpload: raw["canUpload"] == nil ? true : gpBool(raw["canUpload"]),
+            paused: gpBool(raw["paused"]),
+            ownerOverride: gpBool(raw["ownerOverride"]),
+            message: gpString(raw["message"])
+        )
+    }
+}
+
 struct GoodMessengerData: Equatable {
     var meName: String = "You"
     var meEmoji: String = "◈"
@@ -1292,6 +1371,7 @@ struct GoodMessengerData: Equatable {
     var error: String = ""
     var searching: Bool = false
     var typing: [String] = []
+    var budget = GoodUploadBudget()
 
     static func parse(_ raw: [String: Any]?) -> GoodMessengerData {
         guard let raw else { return GoodMessengerData() }
@@ -1315,7 +1395,8 @@ struct GoodMessengerData: Equatable {
             activeId: active.isEmpty ? nil : active,
             error: gpString(raw["error"]),
             searching: gpBool(raw["searching"]),
-            typing: typingRows
+            typing: typingRows,
+            budget: GoodUploadBudget.parse(raw["budget"] as? [String: Any])
         )
     }
 }

@@ -8,6 +8,7 @@ import { useNavigate } from 'react-router-dom'
 import { registerPlugin } from '@capacitor/core'
 import { isIosNativeApp } from './nativePlatform'
 import { requestMapsMode } from './mapsModeRequest'
+import { safePushRoute } from './socialPure'
 import { useSuperMapAccount } from '../features/accounts/SuperMapAccounts'
 
 const GoodPhone = registerPlugin('GoodPhone')
@@ -15,8 +16,12 @@ const GoodPhone = registerPlugin('GoodPhone')
 export default function NativeRouteBridge() {
   const navigate = useNavigate()
   const navigateRef = useRef(navigate)
-  const { openMessages } = useSuperMapAccount()
+  const { openMessages, showToast } = useSuperMapAccount()
   const messagesRef = useRef(openMessages)
+  const toastRef = useRef(showToast)
+  useEffect(() => {
+    toastRef.current = showToast
+  }, [showToast])
   useEffect(() => {
     navigateRef.current = navigate
   }, [navigate])
@@ -54,6 +59,36 @@ export default function NativeRouteBridge() {
     return () => {
       alive = false
       if (handle) handle.remove()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    let alive = true
+    const onPushRoute = (event) => {
+      if (!alive || !event) return
+      const data = event.detail || {}
+      navigateRef.current(safePushRoute(data.route, data.conversationId))
+    }
+    const onPush = (event) => {
+      if (!alive) return
+      const detail = event?.detail || {}
+      toastRef.current?.({
+        tone: 'info',
+        message: [detail.title, detail.body].filter(Boolean).join(': ') || 'New notification',
+      })
+    }
+    window.addEventListener('supermap:push-route', onPushRoute)
+    window.addEventListener('supermap:push', onPush)
+    let stop = () => {}
+    import('./push').then((mod) => mod.initPushListener()).then((cleanup) => {
+      if (alive) stop = cleanup || (() => {})
+    }).catch(() => {})
+    return () => {
+      alive = false
+      window.removeEventListener('supermap:push-route', onPushRoute)
+      window.removeEventListener('supermap:push', onPush)
+      stop()
     }
   }, [])
 

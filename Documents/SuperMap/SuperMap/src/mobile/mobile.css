@@ -863,3 +863,100 @@ html[data-mob-text="large"] .mob-row-title { font-size: 18px; }
   justify-content: center;
   padding: 10px 0;
 }
+
+
+/* The social shell's minimal header: brand on Home, one PPN button with its
+   badge and one profile avatar. The utility clutter lives in All Screens. */
+.mob-head--minimal { gap: 8px; }
+.mob-head-social {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mob-social-btn,
+.mob-avatar-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--mob-ink);
+  font-size: 20px;
+  cursor: pointer;
+}
+.mob-social-btn.is-on,
+.mob-avatar-btn.is-on { color: var(--mob-accent); background: var(--mob-chip-on); }
+.mob-avatar-btn span { font-size: 20px; line-height: 1; }
+
+.mob-home-social-actions,
+.mob-profile-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mob-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.mob-quick-btn {
+  min-height: 46px;
+  border: 1px solid var(--mob-line);
+  border-radius: 12px;
+  background: var(--mob-cell);
+  color: var(--mob-ink);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mob-alert-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.mob-alert-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px;
+  border: 1px solid var(--mob-line);
+  border-radius: 12px;
+  background: var(--mob-cell);
+  color: var(--mob-ink);
+  text-align: left;
+}
+.mob-alert-stat strong { font-size: 22px; font-weight: 800; }
+.mob-alert-stat span { font-size: 11px; color: var(--mob-dim); }
+.mob-alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--mob-line);
+}
+.mob-alert-row:last-child { border-bottom: 0; }
+.mob-alert-row.is-unread .mob-row-title { font-weight: 700; }
+.mob-alert-row > div:first-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mob-alert-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.mob-alert-mark {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--mob-line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--mob-accent);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mob-action--small { min-height: 36px; padding: 0 10px; font-size: 13px; }
+.mob-error { color: var(--mob-danger); font-size: 13px; margin: 4px 0 0; }
+.mob-profile-editor-card { display: flex; flex-direction: column; gap: 8px; }
+.mob-social .sp-page--embedded { padding: 0; }

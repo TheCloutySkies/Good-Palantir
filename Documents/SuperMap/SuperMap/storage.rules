@@ -1,16 +1,11 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // A chat photo is readable and deletable only by the two members, and the
-    // membership is stamped into the object's own metadata: Storage rules cannot
-    // read Firestore and have no split(), so the uids are two fields. Both must
-    // be present and different, so an upload cannot name one victim account and
-    // nobody else.
-    // Chat photos, files and voice notes. The conversation id and the sender are
-    // stamped into the object's metadata; group chats and public rooms can have
-    // more than two members, so any signed-in account that knows the object path
-    // (which carries the unguessable conversation and message ids) may read it.
-    // Uploading needs the sender stamp and a bounded size and type.
+    // Chat photos, files and voice notes. The conversation id and the sender
+    // are stamped into the object's metadata; group chats and public rooms can
+    // have more than two members, so any signed-in account that knows the
+    // object path may read it. Sizes stay well inside the storage budget:
+    // images 1.2 MB, voice 512 KB, files 2 MB.
     match /chat_media/{conversationId}/{fileName} {
       allow read: if request.auth != null && resource.metadata.conversationId == conversationId;
       allow create: if request.auth != null
@@ -20,13 +15,34 @@ service firebase.storage {
         && request.resource.metadata.memberB is string
         && request.resource.metadata.memberA.size() > 0
         && request.resource.metadata.memberB.size() > 0
-        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.size <= 2 * 1024 * 1024
         && (
-          request.resource.contentType.matches('image/.*')
-          || request.resource.contentType.matches('audio/.*')
-          || request.resource.contentType.matches('video/.*')
-          || request.resource.contentType.matches('text/.*')
-          || request.resource.contentType.matches('application/.*')
+          (request.resource.metadata.kind == 'image'
+            && request.resource.contentType.matches('image/.*')
+            && request.resource.size <= 1200 * 1024)
+          || (request.resource.metadata.kind == 'voice'
+            && request.resource.contentType.matches('audio/.*')
+            && request.resource.size <= 512 * 1024)
+          || (request.resource.metadata.kind == 'file'
+            && (
+              request.resource.contentType.matches('image/.*')
+              || request.resource.contentType.matches('audio/.*')
+              || request.resource.contentType.matches('video/.*')
+              || request.resource.contentType.matches('text/.*')
+              || request.resource.contentType.matches('application/.*')
+            ))
+          // An end-to-end encrypted attachment is ciphertext: octet-stream with
+          // room for the 12-byte IV and 16-byte GCM tag (and a little slack).
+          || (request.resource.metadata.encrypted == 'true'
+            && request.resource.contentType == 'application/octet-stream'
+            && (
+              (request.resource.metadata.kind == 'image'
+                && request.resource.size <= 1200 * 1024 + 64)
+              || (request.resource.metadata.kind == 'voice'
+                && request.resource.size <= 512 * 1024 + 64)
+              || (request.resource.metadata.kind == 'file'
+                && request.resource.size <= 2 * 1024 * 1024 + 64)
+            ))
         );
       allow delete: if request.auth != null && (
         request.auth.uid == resource.metadata.memberA
@@ -35,25 +51,40 @@ service firebase.storage {
       );
     }
     // Profile photos and album photos are public to read and owned by the uid
-    // stamped in both the path and the object metadata on upload.
-    match /profile_media/{uid}/{allPaths=**} {
+    // stamped in both the path and the object metadata on upload. Avatars stay
+    // under 250 KB and album photos under 1.2 MB.
+    match /profile_media/{uid}/{folder}/{fileName} {
       allow read: if true;
       allow create: if request.auth != null
         && request.auth.uid == uid
         && request.resource.metadata.uploaderUid == request.auth.uid
-        && request.resource.size <= 8 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+        && request.resource.contentType.matches('image/.*')
+        && (
+          (folder == 'avatar' && request.resource.size <= 250 * 1024)
+          || (folder.matches('albums-.+') && request.resource.size <= 1200 * 1024)
+        );
       allow delete: if request.auth != null && request.auth.uid == uid;
     }
-    // A secure drop is ciphertext; the key lives in the link fragment and never
-    // reaches the server. The id is unguessable, no listing is allowed.
+    // Secure drops are ciphertext only; the key lives in the link fragment.
+    // The sweeper (Admin SDK) deletes expired drops; clients never delete.
     match /secure_drops/{dropId} {
-      // Reading the ciphertext needs the unguessable id; the key never reaches
-      // the server. Deleting is left to the sweeper with the Admin SDK, so one
-      // anonymous visitor cannot destroy another person's drop.
       allow read: if true;
-      allow create: if request.auth != null && request.resource.size <= 100 * 1024 * 1024;
+      allow create: if request.auth != null
+        && request.resource.size <= 5 * 1024 * 1024 + 64
+        && request.resource.contentType == 'application/octet-stream';
       allow delete: if false;
+    }
+    // Encrypted vault backups: one small file per account, owner-only.
+    match /vault_backup/{uid}/{fileName} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.size <= 256 * 1024
+        && (
+          request.resource.contentType == 'application/json'
+          || request.resource.contentType == 'application/octet-stream'
+        );
+      allow delete: if request.auth != null && request.auth.uid == uid;
     }
   }
 }

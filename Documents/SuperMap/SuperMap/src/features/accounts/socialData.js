@@ -21,6 +21,8 @@ import { getAccountsFirebase } from './firebaseClient'
 import { uploadChatMedia, deleteChatMedia } from './chatMedia'
 import { personHandle, personNumber } from './accountIdentity'
 import { STARTER_BOARDS } from './menuCatalog'
+import { E2EE_PLACEHOLDER } from '../../lib/e2ee'
+import { encryptForMembers } from '../social/e2eeClient'
 
 const LOCAL_KEY = 'supermap.social.local.v1'
 const listeners = new Set()
@@ -121,8 +123,8 @@ export const DISAPPEAR_CHOICES = Object.freeze([
 
 const MAX_DISAPPEAR_MS = DISAPPEAR_CHOICES[DISAPPEAR_CHOICES.length - 1].ms
 const MIN_DISAPPEAR_MS = 30 * 1000
-/** A photo never stays longer than a week, whatever the chat timer says. */
-export const MEDIA_MAX_MS = 7 * 24 * 60 * 60 * 1000
+/** An attachment never stays longer than 90 days, whatever the chat timer says. */
+export const MEDIA_MAX_MS = 90 * 24 * 60 * 60 * 1000
 export const MEDIA_DEFAULT_MS = MEDIA_MAX_MS
 /** One typing write per user per conversation, at most this often. */
 const TYPING_WRITE_MS = 5000
@@ -137,7 +139,7 @@ export function normalizeDisappearMs(value) {
   return ms
 }
 
-/** A photo's own time-to-live: shorter if chosen, never above a week. */
+/** A photo's own time-to-live: shorter if chosen, never above 90 days. */
 export function normalizeMediaMs(value, fallback = MEDIA_DEFAULT_MS) {
   const ms = normalizeDisappearMs(value) || Number(fallback) || MEDIA_DEFAULT_MS
   return Math.min(ms, MEDIA_MAX_MS)
@@ -161,7 +163,7 @@ function purgeExpiredMessages(conversationIdValue, rows) {
     if (purgeTried.has(key)) continue
     purgeTried.add(key)
     expired += 1
-    if (row.media?.path) deleteChatMedia(row.media.path)
+    if (row.media?.path) deleteChatMedia(row.media.path, row.media.size || 0)
     const firestore = db()
     if (!firestore) {
       const store = readStore()
@@ -761,7 +763,7 @@ export async function sendDirectMessage({ from, to, body, item, photo, expiresIn
   if (!text && !card && !photo) return { ok: false, error: 'Write a message.' }
   const id = conversationId(from.uid, to.uid)
   const now = Date.now()
-  // A photo keeps the one-week ceiling; text keeps the chat's own timer.
+  // An attachment keeps the 90-day ceiling; text keeps the chat's own timer.
   const ttl = photo ? normalizeMediaMs(expiresInMs) : normalizeDisappearMs(expiresInMs)
   const messageId = uid()
   const firestore = db()
@@ -773,6 +775,9 @@ export async function sendDirectMessage({ from, to, body, item, photo, expiresIn
       messageId,
       file: photo,
       memberUids: [from.uid, to.uid],
+      user: from,
+      uploaderUid: from.uid,
+      kind: 'image',
     })
     if (!uploaded.ok) return uploaded
     media = uploaded.media
@@ -851,6 +856,56 @@ export async function setConversationBox(conversationIdValue, userUid, box) {
     [`box.${userUid}`]: value,
   })
   return { ok: true }
+}
+
+/** Pin or unpin a chat in this account's own list. */
+export async function pinConversation(conversationIdValue, userUid, pinned) {
+  if (!conversationIdValue || !userUid) return { ok: false }
+  const value = Boolean(pinned)
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    store.conversations = store.conversations.map((row) => (
+      row.id === conversationIdValue
+        ? { ...row, pinned: { ...(row.pinned || {}), [userUid]: value } }
+        : row
+    ))
+    writeStore(store)
+    return { ok: true }
+  }
+  try {
+    await updateDoc(doc(firestore, 'conversations', conversationIdValue), {
+      [`pinned.${userUid}`]: value,
+    })
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: error.message || 'Could not update the pin.' }
+  }
+}
+
+/** Mute or unmute a chat: badges and push go quiet, the chat stays. */
+export async function muteConversation(conversationIdValue, userUid, muted) {
+  if (!conversationIdValue || !userUid) return { ok: false }
+  const value = Boolean(muted)
+  const firestore = db()
+  if (!firestore) {
+    const store = readStore()
+    store.conversations = store.conversations.map((row) => (
+      row.id === conversationIdValue
+        ? { ...row, muted: { ...(row.muted || {}), [userUid]: value } }
+        : row
+    ))
+    writeStore(store)
+    return { ok: true }
+  }
+  try {
+    await updateDoc(doc(firestore, 'conversations', conversationIdValue), {
+      [`muted.${userUid}`]: value,
+    })
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: error.message || 'Could not update the mute.' }
+  }
 }
 
 export async function setConversationTimer(conversationIdValue, ms) {
@@ -1222,11 +1277,24 @@ export async function sendConversationMessage({
       name: attachment.name || (photo ? 'Photo.jpg' : ''),
       durationMs: Number(voice?.durationMs) || 0,
       uploaderUid: from.uid,
+      user: from,
     })
     if (!uploaded.ok) return uploaded
     media = uploaded.media
   }
   const fallbackBody = photo ? 'Photo' : voice ? 'Voice note' : file ? `File: ${file.name || 'Attachment'}` : (card ? `Sent “${card.title}”` : '')
+  // A direct message or private group is encrypted for every member; a public
+  // room stays plaintext, and a member without a key keeps the chat plaintext
+  // so nobody is handed a message they cannot open.
+  let envelope = null
+  if (firestore && !isRoom) {
+    try {
+      envelope = await encryptForMembers({ text: text || fallbackBody, members: memberUids, sender: from })
+    } catch {
+      envelope = null
+    }
+  }
+  const visibleBody = envelope ? E2EE_PLACEHOLDER : (text || fallbackBody)
   const message = {
     id: messageId,
     conversationId: id,
@@ -1234,7 +1302,8 @@ export async function sendConversationMessage({
     senderName: String(from.displayName || 'Anonymous').slice(0, 80),
     senderEmoji: String(from.emoji || '◈').slice(0, 8),
     senderHandle: personHandle(from),
-    body: text || fallbackBody,
+    body: visibleBody,
+    ...(envelope ? { e2ee: envelope } : {}),
     ...(card ? { item: card } : {}),
     ...(media ? { media } : {}),
     createdAtMs: now,
@@ -1358,6 +1427,10 @@ export async function deleteOwnedContent(ownerUid) {
     writeStore(store)
     return
   }
+  // Remove the account's Storage files first: removing the user document drops
+  // the avatar path and album list that the cleanup needs.
+  const cleanup = await import('./mediaCleanup')
+  await cleanup.deleteOwnedMedia(ownerUid).catch(() => {})
   // The profile's posts, albums, photos and wall comments live under the user
   // document, so they are removed here with it, together with the pal links on
   // both sides of every pair.

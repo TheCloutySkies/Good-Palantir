@@ -83,6 +83,13 @@ function Draw({ name }) {
           <path d="M5 5h6M5 7.5h6M5 10h4" stroke={GREY} strokeWidth="0.9" />
         </>
       )
+    case 'alerts':
+      return (
+        <>
+          <path d="M8 2.6c-2.4 0-3.8 1.8-3.8 4.2v2.6L3 11.4h10l-1.2-2v-2.6c0-2.4-1.4-4.2-3.8-4.2z" fill={FACE} stroke={GREY} strokeWidth="0.9" />
+          <path d="M6.6 12.3a1.6 1.6 0 0 0 2.8 0" fill="none" stroke={GREY} strokeWidth="1.1" />
+        </>
+      )
     case 'tools':
       return (
         <>

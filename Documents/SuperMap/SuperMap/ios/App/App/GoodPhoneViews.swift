@@ -11,6 +11,50 @@ import PhotosUI
 // raised card, one blue accent. The blue and the block mark are the Windows XP
 // nod; the spacing, type and controls are the phone's own.
 
+/// Resize and compress a photo before it goes over the bridge to Storage.
+func goodUploadImageData(_ data: Data, maxEdge: CGFloat = 1600, targetBytes: Int = 600 * 1024, square: Bool = false) -> Data? {
+    guard let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
+    let source = image
+    var width: CGFloat
+    var height: CGFloat
+    if square {
+        width = maxEdge
+        height = maxEdge
+    } else {
+        let maxDim = max(source.size.width, source.size.height)
+        let scale = min(1, maxEdge / maxDim)
+        width = max(1, (source.size.width * scale).rounded())
+        height = max(1, (source.size.height * scale).rounded())
+    }
+    var quality: CGFloat = 0.8
+    var output: Data?
+    for _ in 0..<8 {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+        let resized = renderer.image { _ in
+            if square {
+                let fill = max(width / source.size.width, height / source.size.height)
+                let drawW = source.size.width * fill
+                let drawH = source.size.height * fill
+                source.draw(in: CGRect(x: (width - drawW) / 2, y: (height - drawH) / 2, width: drawW, height: drawH))
+            } else {
+                source.draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+        }
+        output = resized.jpegData(compressionQuality: quality)
+        if let out = output, out.count <= targetBytes { return out }
+        if quality > 0.4 {
+            quality = max(0.4, quality - 0.1)
+        } else {
+            width = max(64, (width * 0.84).rounded())
+            height = max(64, (height * 0.84).rounded())
+            quality = 0.68
+        }
+    }
+    return output
+}
+
 extension Color {
     init(gpHex value: UInt32) {
         self.init(
@@ -549,7 +593,7 @@ struct GoodHomeRoot: View {
             }
         }
         .sheet(isPresented: $showTabPicker) {
-            pickerSheet(title: "Bottom tabs", subtitle: "Home and Settings stay pinned", onDone: { showTabPicker = false }) {
+            pickerSheet(title: "Bottom tabs", subtitle: "The center All Screens button stays fixed", onDone: { showTabPicker = false }) {
                 GoodTabPickerView(prefs: prefs)
             }
         }
@@ -764,11 +808,19 @@ struct GoodHomeRoot: View {
                         GoodPill(text: "\(doom.secondsToMidnight)s to midnight", tint: GoodStyle.amber)
                     }
                 }
-                Text(level.isEmpty ? "Waiting for the wire" : level)
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(GoodStyle.ink)
-                    .minimumScaleFactor(0.7)
-                    .lineLimit(2)
+                if level.isEmpty {
+                    GoodWaitingText()
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(GoodStyle.ink)
+                        .minimumScaleFactor(0.7)
+                        .lineLimit(2)
+                } else {
+                    Text(level)
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(GoodStyle.ink)
+                        .minimumScaleFactor(0.7)
+                        .lineLimit(2)
+                }
                 if !narrative.isEmpty {
                     Text(narrative)
                         .font(.system(size: 15))
@@ -1409,8 +1461,16 @@ struct GoodToolsRoot: View {
     @State private var expanded: Set<String> = []
     @AppStorage("goodpalantir.tools.favorites.v1") private var favoritesRaw = ""
     @State private var category = 0
+    @State private var showDropPicker = false
+    @State private var dropData: Data?
+    @State private var dropName = ""
+    @State private var dropSize = 0
+    @State private var dropExpiry = 1
+    @State private var dropLocalError = ""
+    @State private var copied = false
 
     private let categories = ["All", "Favorites", "Tracking", "Maps", "Media", "Search", "Other"]
+    private let dropExpiries = [60 * 60 * 1000, 24 * 60 * 60 * 1000, 7 * 24 * 60 * 60 * 1000]
 
     private var data: GoodToolsData { store.data }
 
@@ -1488,6 +1548,7 @@ struct GoodToolsRoot: View {
                     .padding(.bottom, 6)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
+                        secureDropSection
                         toolsSection
                         resourcesSection
                         Text("Tools open on their own site or in this app. Links open in Safari.")
@@ -1501,6 +1562,35 @@ struct GoodToolsRoot: View {
                     .padding(.bottom, 28)
                 }
                 .scrollDismissesKeyboard(.interactively)
+            }
+        }
+        .fileImporter(isPresented: $showDropPicker, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
+            dropLocalError = ""
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let picked = try? Data(contentsOf: url) else {
+                dropLocalError = "That file could not be read."
+                return
+            }
+            if picked.isEmpty {
+                dropLocalError = "That file is empty."
+                return
+            }
+            if picked.count > 5 * 1024 * 1024 {
+                dropLocalError = "Keep secure drops at 5 MB or less."
+                return
+            }
+            dropData = picked
+            dropName = url.lastPathComponent
+            dropSize = picked.count
+        }
+        .onChange(of: data.secureDrop.link) { next in
+            if !next.isEmpty {
+                dropData = nil
+                dropName = ""
+                dropSize = 0
+                copied = false
             }
         }
     }
@@ -1562,6 +1652,117 @@ struct GoodToolsRoot: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(GoodStyle.line, lineWidth: 1)
         )
+    }
+
+
+    private var secureDropSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            GoodSectionTitle(title: "Secure Drop", trailing: nil)
+            GoodCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Encrypt a file on this phone, upload only the ciphertext and share a link. The key stays in the link fragment and never reaches the server. Files up to 5 MB; drops expire automatically.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(GoodStyle.dim)
+                        .lineSpacing(2)
+                    if !data.secureDrop.signedIn {
+                        Text("Sign in to create a secure drop. Opening a drop link works without an account.")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(GoodStyle.amber)
+                    } else {
+                        if !data.secureDrop.canUpload && !data.secureDrop.message.isEmpty {
+                            Text(data.secureDrop.message)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(GoodStyle.amber)
+                                .lineSpacing(2)
+                        }
+                        Picker("Expires after", selection: $dropExpiry) {
+                            Text("1 hour").tag(0)
+                            Text("24 hours").tag(1)
+                            Text("7 days").tag(2)
+                        }
+                        .pickerStyle(.segmented)
+                        GoodSecondaryButton(title: "Choose file", symbol: "folder") {
+                            dropLocalError = ""
+                            showDropPicker = true
+                        }
+                        if !dropName.isEmpty {
+                            Text("\(dropName) · \(max(1, dropSize / 1024)) KB")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(GoodStyle.ink)
+                                .lineLimit(2)
+                        }
+                        if dropData != nil {
+                            GoodPrimaryButton(title: data.secureDrop.busy ? "Encrypting…" : "Create encrypted drop", symbol: "lock.doc.fill") {
+                                createDrop()
+                            }
+                            .disabled(data.secureDrop.busy || !data.secureDrop.canUpload)
+                            .opacity(data.secureDrop.busy || !data.secureDrop.canUpload ? 0.55 : 1)
+                        }
+                        if !dropLocalError.isEmpty {
+                            Text(dropLocalError)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(GoodStyle.red)
+                        }
+                        if !data.secureDrop.error.isEmpty {
+                            Text(data.secureDrop.error)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(GoodStyle.red)
+                        }
+                        if data.secureDrop.busy {
+                            GoodLoadingBar(text: "Encrypting secure drop", compact: true)
+                        }
+                        if !data.secureDrop.link.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Share this link (the key stays in the fragment):")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(GoodStyle.dim)
+                                Text(data.secureDrop.link)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(GoodStyle.ink)
+                                    .textSelection(.enabled)
+                                HStack(spacing: 8) {
+                                    GoodSecondaryButton(title: copied ? "Copied" : "Copy link", symbol: "doc.on.doc") {
+                                        UIPasteboard.general.string = data.secureDrop.link
+                                        copied = true
+                                    }
+                                    GoodSecondaryButton(title: "Open link", symbol: "arrow.up.right.square") {
+                                        GoodLinks.open(data.secureDrop.link)
+                                    }
+                                }
+                                GoodSecondaryButton(title: "Make another", symbol: "arrow.counterclockwise") {
+                                    store.send(["type": "secureDropClear"])
+                                }
+                                Text("Keep the link private: anyone who has it can decrypt the file until it expires.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(GoodStyle.dim)
+                                    .lineSpacing(2)
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    private func createDrop() {
+        guard let picked = dropData else {
+            dropLocalError = "Pick a file to encrypt."
+            return
+        }
+        guard data.secureDrop.canUpload else {
+            dropLocalError = data.secureDrop.message.isEmpty ? "Uploads are paused." : data.secureDrop.message
+            return
+        }
+        dropLocalError = ""
+        let index = max(0, min(dropExpiries.count - 1, dropExpiry))
+        store.send([
+            "type": "secureDrop",
+            "name": dropName.isEmpty ? "Secure drop.bin" : dropName,
+            "mime": "application/octet-stream",
+            "dataBase64": picked.base64EncodedString(),
+            "expiresInMs": dropExpiries[index],
+        ])
     }
 
     private var toolsSection: some View {
@@ -2401,7 +2602,12 @@ struct GoodMessengerRoot: View {
         }
         .onReceive(recordTimer) { _ in
             guard recording else { return }
-            recordSeconds = recorder.elapsed
+            if recorder.elapsed >= 30 {
+                recordSeconds = 30
+                toggleRecording()
+            } else {
+                recordSeconds = recorder.elapsed
+            }
         }
     }
 
@@ -2978,6 +3184,22 @@ struct GoodMessengerRoot: View {
                 .padding(.vertical, 6)
                 .background(GoodStyle.panel)
             }
+            if data.budget.paused && !data.budget.message.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: data.budget.canUpload ? "clock.badge.exclamationmark.fill" : "lock.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(GoodStyle.amber)
+                    Text(data.budget.message)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(GoodStyle.ink)
+                        .lineLimit(3)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(GoodStyle.amber.opacity(0.12))
+                .overlay(alignment: .top) { Rectangle().fill(GoodStyle.line).frame(height: 1) }
+            }
             composer
         }
     }
@@ -3007,6 +3229,8 @@ struct GoodMessengerRoot: View {
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                 }
+                .disabled(!data.budget.canUpload)
+                .opacity(data.budget.canUpload ? 1 : 0.45)
                 .accessibilityLabel("Send a photo")
                 Button {
                     showFileImporter = true
@@ -3020,6 +3244,8 @@ struct GoodMessengerRoot: View {
                         .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(GoodStyle.line, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .disabled(!data.budget.canUpload)
+                .opacity(data.budget.canUpload ? 1 : 0.45)
                 .accessibilityLabel("Send a file")
                 Button {
                     toggleRecording()
@@ -3033,6 +3259,8 @@ struct GoodMessengerRoot: View {
                         .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(recording ? GoodStyle.red : GoodStyle.line, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .disabled(!data.budget.canUpload && !recording)
+                .opacity(data.budget.canUpload || recording ? 1 : 0.45)
                 .accessibilityLabel(recording ? "Stop and send voice note" : "Record a voice note")
                 TextField((active?.isRoom ?? false) ? "Message the room" : "Message", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
@@ -3123,8 +3351,13 @@ struct GoodMessengerRoot: View {
     private func sendMedia(kind: String, data: Data, name: String, mime: String, durationMs: Double = 0) {
         guard active != nil else { return }
         mediaError = ""
-        if data.count > 7_000_000 {
-            mediaError = "Keep attachments under 7 MB."
+        guard store.data.budget.canUpload else {
+            mediaError = store.data.budget.message.isEmpty ? "Uploads are paused." : store.data.budget.message
+            return
+        }
+        let limit = kind == "image" ? 1_200_000 : (kind == "voice" ? 512_000 : 2_097_152)
+        if data.count > limit {
+            mediaError = kind == "image" ? "Keep chat photos under 1.2 MB." : (kind == "voice" ? "Keep voice notes under 30 seconds and 512 KB." : "Keep attachments under 2 MB.")
             return
         }
         sendingMedia = true
@@ -3143,12 +3376,19 @@ struct GoodMessengerRoot: View {
 
     private func sendPhoto(_ item: PhotosPickerItem) {
         mediaError = ""
+        guard data.budget.canUpload else {
+            mediaError = data.budget.message.isEmpty ? "Uploads are paused." : data.budget.message
+            return
+        }
         Task {
             guard let data = try? await item.loadTransferable(type: Data.self) else {
                 await MainActor.run { mediaError = "That photo could not be read." }
                 return
             }
-            let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.72) ?? data
+            guard let jpeg = goodUploadImageData(data, maxEdge: 1600, targetBytes: 600 * 1024) else {
+                await MainActor.run { mediaError = "That photo could not be prepared." }
+                return
+            }
             await MainActor.run {
                 sendMedia(kind: "image", data: jpeg, name: "Photo.jpg", mime: "image/jpeg")
             }
@@ -3157,6 +3397,10 @@ struct GoodMessengerRoot: View {
 
     private func sendFile(_ url: URL) {
         mediaError = ""
+        guard data.budget.canUpload else {
+            mediaError = data.budget.message.isEmpty ? "Uploads are paused." : data.budget.message
+            return
+        }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: url) else {
@@ -3176,6 +3420,10 @@ struct GoodMessengerRoot: View {
             } else {
                 mediaError = "The voice note could not be saved. Allow the microphone for Good Palantir in Settings."
             }
+            return
+        }
+        if !data.budget.canUpload {
+            mediaError = data.budget.message.isEmpty ? "Uploads are paused." : data.budget.message
             return
         }
         if recorder.start() {

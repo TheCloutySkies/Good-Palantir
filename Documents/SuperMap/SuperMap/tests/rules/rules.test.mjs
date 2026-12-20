@@ -906,3 +906,327 @@ test('a group member joins and leaves alone, and a guest cannot join', async () 
     memberCount: 1,
   }))
 })
+
+test('profile photos record only their path and size', async () => {
+  const db = dbFor('owner')
+  await assertSucceeds(setDoc(doc(db, 'users/owner-uid'), {
+    uid: 'owner-uid',
+    photoPath: 'profile_media/owner-uid/avatar/a-1.jpg',
+    photoBytes: 120000,
+  }, { merge: true }))
+  await assertSucceeds(setDoc(doc(db, 'users/owner-uid'), {
+    uid: 'owner-uid',
+    photoPath: null,
+    photoBytes: null,
+  }, { merge: true }))
+  await assertFails(setDoc(doc(db, 'users/owner-uid'), {
+    uid: 'owner-uid',
+    photoPath: 'x'.repeat(201),
+  }, { merge: true }))
+  await assertFails(setDoc(doc(db, 'users/owner-uid'), {
+    uid: 'owner-uid',
+    photoBytes: 'heavy',
+  }, { merge: true }))
+})
+
+test('chat attachments may last 90 days, never longer', async () => {
+  const db = dbFor('attacker')
+  const day = 24 * 60 * 60 * 1000
+  const media = {
+    kind: 'image',
+    url: 'https://example.com/photo.jpg',
+    path: 'chat_media/group_1/photo.jpg',
+    size: 1000,
+  }
+  await assertSucceeds(setDoc(doc(db, 'conversations/group_1/messages/m-90d'), {
+    fromUid: 'attacker-uid',
+    media,
+    expiresAtMs: Date.now() + 90 * day - 60000,
+  }))
+  await assertFails(setDoc(doc(db, 'conversations/group_1/messages/m-91d'), {
+    fromUid: 'attacker-uid',
+    media: { ...media, path: 'chat_media/group_1/photo2.jpg' },
+    expiresAtMs: Date.now() + 91 * day,
+  }))
+})
+
+test('a secure drop carries its owner, a bounded life and a bounded size', async () => {
+  const db = dbFor('attacker')
+  const base = {
+    ownerUid: 'attacker-uid',
+    expiresAtMs: Date.now() + 60 * 60 * 1000,
+    size: 1024,
+    name: 'notes.pdf',
+    createdAtMs: Date.now(),
+  }
+  await assertSucceeds(setDoc(doc(db, 'secure_drops/drop-valid'), base))
+  await assertFails(setDoc(doc(db, 'secure_drops/drop-forged'), {
+    ...base,
+    ownerUid: 'owner-uid',
+  }))
+  await assertFails(setDoc(doc(db, 'secure_drops/drop-long'), {
+    ...base,
+    expiresAtMs: Date.now() + 8 * 24 * 60 * 60 * 1000,
+  }))
+  await assertFails(setDoc(doc(db, 'secure_drops/drop-past'), {
+    ...base,
+    expiresAtMs: Date.now() - 60000,
+  }))
+  await assertFails(setDoc(doc(db, 'secure_drops/drop-big'), {
+    ...base,
+    size: 5 * 1024 * 1024 + 65,
+  }))
+  await assertFails(setDoc(doc(db, 'secure_drops/drop-nameless'), {
+    ...base,
+    name: '',
+  }))
+  await assertFails(setDoc(doc(dbFor('anyone'), 'secure_drops/drop-guest'), {
+    ...base,
+    ownerUid: 'nobody',
+  }))
+})
+
+test('storage budget documents are read by clients and written by the owner alone', async () => {
+  const budget = {
+    monthLimit: 2500,
+    dayLimit: 80,
+    storedBytesLimit: 3758096384,
+    manualPause: false,
+    auditPause: false,
+    audit: { bytesStored: 0, objectCount: 0, checkedAtMs: Date.now(), pause: false },
+    updatedAtMs: Date.now(),
+  }
+  await assertSucceeds(setDoc(doc(dbFor('emailFallbackAdmin'), 'config/storageBudget'), budget))
+  await assertSucceeds(setDoc(doc(dbFor('emailFallbackAdmin'), 'config/storageBudget'), {
+    manualPause: true,
+    updatedAtMs: Date.now(),
+  }, { merge: true }))
+  await assertFails(setDoc(doc(dbFor('attacker'), 'config/storageBudget'), {
+    manualPause: false,
+  }, { merge: true }))
+  await assertFails(setDoc(doc(dbFor('unverifiedOwnerEmail'), 'config/storageBudget'), {
+    manualPause: false,
+  }, { merge: true }))
+  await assertFails(setDoc(doc(dbFor('emailFallbackAdmin'), 'config/storageBudget'), {
+    manualPause: false,
+    surpriseKey: 1,
+  }, { merge: true }))
+  await assertSucceeds(getDoc(doc(dbFor('guest'), 'config/storageBudget')))
+  await assertFails(getDoc(doc(dbFor('anyone'), 'config/storageBudget')))
+})
+
+test('storage usage counters only move by one upload and bounded bytes', async () => {
+  const usage = {
+    month: '2026-12',
+    uploads: 1,
+    day: '2026-12-20',
+    dayUploads: 1,
+    storedBytes: 1000,
+    updatedAtMs: Date.now(),
+  }
+  const db = dbFor('attacker')
+  await assertFails(setDoc(doc(dbFor('anyone'), 'config/storageUsage'), usage))
+  await assertSucceeds(setDoc(doc(db, 'config/storageUsage'), usage))
+  await assertSucceeds(getDoc(doc(dbFor('guest'), 'config/storageUsage')))
+  await assertSucceeds(updateDoc(doc(db, 'config/storageUsage'), {
+    uploads: 2,
+    dayUploads: 2,
+    storedBytes: 2000,
+    updatedAtMs: Date.now(),
+  }))
+  await assertFails(updateDoc(doc(db, 'config/storageUsage'), {
+    uploads: 5,
+    updatedAtMs: Date.now(),
+  }))
+  await assertFails(updateDoc(doc(db, 'config/storageUsage'), {
+    storedBytes: 2000 + 5242945,
+    updatedAtMs: Date.now(),
+  }))
+  await assertFails(updateDoc(doc(db, 'config/storageUsage'), {
+    uploads: 3,
+    updatedAtMs: Date.now(),
+    extra: true,
+  }))
+  // A new month starts the upload count again.
+  await assertSucceeds(updateDoc(doc(db, 'config/storageUsage'), {
+    month: '2027-01',
+    uploads: 1,
+    dayUploads: 3,
+    updatedAtMs: Date.now(),
+  }))
+})
+
+test('pin and mute are per-account maps on the conversation', async () => {
+  const memberDb = dbFor('memberB')
+  const attackerDb = dbFor('attacker')
+  // A member moves only their own row.
+  await assertSucceeds(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), {
+    pinned: { 'b-uid': true },
+  }))
+  await assertSucceeds(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), {
+    muted: { 'b-uid': true },
+  }))
+  await assertFails(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), {
+    pinned: { 'attacker-uid': true },
+  }))
+  await assertFails(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), {
+    muted: { 'attacker-uid': true },
+  }))
+  await assertFails(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), {
+    pinned: { 'b-uid': 'yes' },
+  }))
+  // Both rows may be set in one write, each account own key only.
+  await assertSucceeds(updateDoc(doc(attackerDb, 'conversations/attacker-uid__b-uid'), {
+    pinned: { 'b-uid': true, 'attacker-uid': true },
+  }))
+  await assertFails(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), {
+    pinned: { 'b-uid': true, 'attacker-uid': false },
+  }))
+  // A non-member still cannot pin a chat they are not in.
+  await assertFails(updateDoc(doc(dbFor('owner'), 'conversations/attacker-uid__b-uid'), {
+    pinned: { 'owner-uid': true },
+  }))
+})
+
+test('push device rows belong to their account and stay bounded', async () => {
+  const attackerDb = dbFor('attacker')
+  const row = {
+    token: 'fcm-token-123',
+    platform: 'web',
+    enabled: true,
+    createdAtMs: 1,
+    updatedAtMs: 2,
+  }
+  await assertSucceeds(setDoc(doc(attackerDb, 'users/attacker-uid/devices/dev-1'), row))
+  await assertFails(setDoc(doc(attackerDb, 'users/attacker-uid/devices/dev-2'), { ...row, extra: 'no' }))
+  await assertFails(setDoc(doc(attackerDb, 'users/attacker-uid/devices/dev-3'), { ...row, platform: 'smart-fridge' }))
+  await assertFails(setDoc(doc(attackerDb, 'users/attacker-uid/devices/dev-4'), { ...row, token: 'x'.repeat(4097) }))
+  // Another account cannot read or write this one's devices.
+  await assertFails(setDoc(doc(dbFor('owner'), 'users/attacker-uid/devices/dev-5'), row))
+  await assertFails(getDoc(doc(dbFor('owner'), 'users/attacker-uid/devices/dev-1')))
+  await assertSucceeds(updateDoc(doc(attackerDb, 'users/attacker-uid/devices/dev-1'), { updatedAtMs: 3 }))
+  await assertSucceeds(deleteDoc(doc(attackerDb, 'users/attacker-uid/devices/dev-1')))
+})
+
+test('notifications are written by the actor for the recipient only', async () => {
+  const attackerDb = dbFor('attacker')
+  const memberDb = dbFor('memberB')
+  const row = {
+    recipientUid: 'b-uid',
+    actorUid: 'attacker-uid',
+    actorName: 'Attacker',
+    actorEmoji: '◈',
+    type: 'mention',
+    text: 'mentioned you',
+    targetId: 'post-1',
+    targetType: 'bulletin',
+    read: false,
+    createdAtMs: 1,
+  }
+  await assertSucceeds(setDoc(doc(attackerDb, 'users/b-uid/notifications/n-1'), row))
+  await assertFails(setDoc(doc(attackerDb, 'users/b-uid/notifications/n-2'), { ...row, text: 'x'.repeat(161) }))
+  await assertFails(setDoc(doc(attackerDb, 'users/b-uid/notifications/n-3'), { ...row, type: 'spam' }))
+  await assertFails(setDoc(doc(attackerDb, 'users/b-uid/notifications/n-4'), { ...row, recipientUid: 'attacker-uid' }))
+  // No self-notifications, and nobody edits a notification but the recipient.
+  await assertFails(setDoc(doc(attackerDb, 'users/attacker-uid/notifications/n-5'), { ...row, recipientUid: 'attacker-uid' }))
+  await assertFails(updateDoc(doc(attackerDb, 'users/b-uid/notifications/n-1'), { read: true }))
+  await assertSucceeds(updateDoc(doc(memberDb, 'users/b-uid/notifications/n-1'), { read: true }))
+  await assertFails(updateDoc(doc(memberDb, 'users/b-uid/notifications/n-1'), { read: true, text: 'rewritten' }))
+  await assertSucceeds(deleteDoc(doc(memberDb, 'users/b-uid/notifications/n-1')))
+})
+
+test('polls take a bounded post and one vote per account', async () => {
+  const attackerDb = dbFor('attacker')
+  const memberDb = dbFor('memberB')
+  const poll = {
+    authorUid: 'attacker-uid',
+    question: 'Which map?',
+    options: ['Community', 'OSINT'],
+    votes: {},
+    createdAtMs: 1000,
+    expiresAtMs: 1000 + 24 * 60 * 60 * 1000,
+  }
+  await assertSucceeds(setDoc(doc(attackerDb, 'ppn_polls/p-1'), poll))
+  await assertFails(setDoc(doc(attackerDb, 'ppn_polls/p-2'), { ...poll, options: ['Only one'] }))
+  await assertFails(setDoc(doc(attackerDb, 'ppn_polls/p-3'), { ...poll, options: ['1', '2', '3', '4', '5'] }))
+  await assertFails(setDoc(doc(attackerDb, 'ppn_polls/p-4'), { ...poll, expiresAtMs: 1000 + 40 * 24 * 60 * 60 * 1000 }))
+  await assertFails(setDoc(doc(attackerDb, 'ppn_polls/p-5'), { ...poll, votes: { 'b-uid': 0 } }))
+  await assertSucceeds(setDoc(doc(attackerDb, 'ppn_polls/p-6'), poll))
+  // A vote moves only the voter's own entry; another field is the author's.
+  await assertSucceeds(updateDoc(doc(memberDb, 'ppn_polls/p-6'), { votes: { 'b-uid': 1 } }))
+  await assertFails(updateDoc(doc(memberDb, 'ppn_polls/p-6'), { votes: { 'attacker-uid': 1 } }))
+  await assertFails(updateDoc(doc(memberDb, 'ppn_polls/p-6'), { question: 'Changed' }))
+  await assertSucceeds(updateDoc(doc(attackerDb, 'ppn_polls/p-6'), { question: 'Which map now?' }))
+  await assertFails(deleteDoc(doc(memberDb, 'ppn_polls/p-6')))
+  await assertSucceeds(deleteDoc(doc(attackerDb, 'ppn_polls/p-6')))
+})
+
+test('events take bounded RSVPs and author edits', async () => {
+  const attackerDb = dbFor('attacker')
+  const memberDb = dbFor('memberB')
+  const event = {
+    authorUid: 'attacker-uid',
+    title: 'Map night',
+    description: 'Bring pins',
+    place: 'Online',
+    startAtMs: 10000,
+    endAtMs: 20000,
+    attendeeUids: ['attacker-uid'],
+    createdAtMs: 1,
+  }
+  await assertSucceeds(setDoc(doc(attackerDb, 'ppn_events/e-1'), event))
+  await assertFails(setDoc(doc(attackerDb, 'ppn_events/e-2'), { ...event, title: '' }))
+  await assertFails(setDoc(doc(attackerDb, 'ppn_events/e-3'), { ...event, endAtMs: 5000 }))
+  await assertFails(setDoc(doc(attackerDb, 'ppn_events/e-4'), { ...event, attendeeUids: ['b-uid'] }))
+  await assertSucceeds(setDoc(doc(attackerDb, 'ppn_events/e-5'), event))
+  // A member adds only themselves, then removes only themselves.
+  await assertSucceeds(updateDoc(doc(memberDb, 'ppn_events/e-5'), { attendeeUids: ['attacker-uid', 'b-uid'] }))
+  await assertFails(updateDoc(doc(memberDb, 'ppn_events/e-5'), { attendeeUids: ['attacker-uid', 'b-uid', 'owner-uid'] }))
+  await assertSucceeds(updateDoc(doc(memberDb, 'ppn_events/e-5'), { attendeeUids: ['attacker-uid'] }))
+  await assertFails(updateDoc(doc(memberDb, 'ppn_events/e-5'), { title: 'Renamed' }))
+  await assertSucceeds(updateDoc(doc(attackerDb, 'ppn_events/e-5'), { title: 'Map night 2' }))
+  await assertFails(deleteDoc(doc(memberDb, 'ppn_events/e-5')))
+  await assertSucceeds(deleteDoc(doc(attackerDb, 'ppn_events/e-5')))
+})
+
+test('the E2EE profile key is public and the envelope stays bounded', async () => {
+  const ownerDb = dbFor('owner')
+  const attackerDb = dbFor('attacker')
+  await assertSucceeds(updateDoc(doc(ownerDb, 'users/owner-uid'), {
+    e2eePublicKey: { kty: 'EC', crv: 'P-256', x: 'abc', y: 'def' },
+    e2eeKeyId: '0123456789abcdef',
+  }))
+  // A private key field or an oversized point never lands on the public profile.
+  await assertFails(updateDoc(doc(ownerDb, 'users/owner-uid'), {
+    e2eePublicKey: { kty: 'EC', crv: 'P-256', x: 'abc', y: 'def', d: 'secret' },
+  }))
+  await assertFails(updateDoc(doc(ownerDb, 'users/owner-uid'), {
+    e2eePublicKey: { kty: 'RSA', crv: 'P-256', x: 'abc', y: 'def' },
+  }))
+  const envelope = {
+    v: 1,
+    alg: 'P-256+HKDF-SHA256+A256GCM',
+    iv: 'aXY=',
+    ct: 'Y2lwaGVydGV4dA==',
+    wraps: [{ to: 'b-uid', epk: { kty: 'EC', crv: 'P-256', x: 'a', y: 'b' }, salt: 'c2FsdA==', iv: 'aXY=', ct: 'd3JhcA==' }],
+  }
+  const message = {
+    fromUid: 'attacker-uid',
+    body: 'Encrypted message',
+    e2ee: envelope,
+    createdAtMs: 1,
+  }
+  await assertSucceeds(setDoc(doc(attackerDb, 'conversations/attacker-uid__b-uid/messages/m-e2ee'), message))
+  await assertFails(setDoc(doc(attackerDb, 'conversations/attacker-uid__b-uid/messages/m-bad1'), {
+    ...message,
+    e2ee: { ...envelope, alg: 'ROT13' },
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'conversations/attacker-uid__b-uid/messages/m-bad2'), {
+    ...message,
+    e2ee: { ...envelope, ct: 'x'.repeat(12001) },
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'conversations/attacker-uid__b-uid/messages/m-bad3'), {
+    ...message,
+    e2ee: { ...envelope, wraps: Array.from({ length: 61 }, () => ({ to: 'b-uid' })) },
+  }))
+})

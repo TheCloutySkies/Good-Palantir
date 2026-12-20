@@ -1,0 +1,19 @@
+.gp-eye {
+  display: block;
+  overflow: visible;
+  transition: transform 160ms ease;
+}
+
+.gp-eye-lid {
+  transform-origin: 20px 21px;
+  transition: transform 90ms ease;
+}
+
+.gp-eye.is-blinking .gp-eye-lid {
+  transform: scaleY(0.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gp-eye-lid { transition: none; }
+  .gp-eye.is-blinking .gp-eye-lid { transform: none; }
+}

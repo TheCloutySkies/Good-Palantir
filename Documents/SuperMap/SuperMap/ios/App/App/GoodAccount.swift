@@ -37,6 +37,49 @@ struct GoodVaultLock: Equatable {
     let hash: String
 }
 
+struct GoodStorageStatus: Equatable {
+    var uploads = 0
+    var monthLimit = 0
+    var dayUploads = 0
+    var dayLimit = 0
+    var storedText = ""
+    var storedLimitText = ""
+    var storedPercent = 0
+    var resetText = ""
+    var canUpload = true
+    var paused = false
+    var owner = false
+    var manualPause = false
+    var auditPause = false
+    var ownerOverride = false
+    var message = ""
+    var auditText = ""
+    var appCheckText = ""
+
+    static func parse(_ raw: [String: Any]?) -> GoodStorageStatus {
+        guard let raw else { return GoodStorageStatus() }
+        return GoodStorageStatus(
+            uploads: Int(gpDouble(raw["uploads"]) ?? 0),
+            monthLimit: Int(gpDouble(raw["monthLimit"]) ?? 0),
+            dayUploads: Int(gpDouble(raw["dayUploads"]) ?? 0),
+            dayLimit: Int(gpDouble(raw["dayLimit"]) ?? 0),
+            storedText: gpString(raw["storedText"]),
+            storedLimitText: gpString(raw["storedLimitText"]),
+            storedPercent: Int(gpDouble(raw["storedPercent"]) ?? 0),
+            resetText: gpString(raw["resetText"]),
+            canUpload: raw["canUpload"] == nil ? true : gpBool(raw["canUpload"]),
+            paused: gpBool(raw["paused"]),
+            owner: gpBool(raw["owner"]),
+            manualPause: gpBool(raw["manualPause"]),
+            auditPause: gpBool(raw["auditPause"]),
+            ownerOverride: gpBool(raw["ownerOverride"]),
+            message: gpString(raw["message"]),
+            auditText: gpString(raw["auditText"]),
+            appCheckText: gpString(raw["appCheckText"])
+        )
+    }
+}
+
 struct GoodSettingsResult: Equatable {
     let id = UUID()
     let ok: Bool
@@ -66,6 +109,8 @@ struct GoodAccountData: Equatable {
     var vault: [GoodVaultItem] = []
     var vaultLock: GoodVaultLock?
     var unread = 0
+    var vaultBackupAtMs = 0.0
+    var storage = GoodStorageStatus()
 
     static let empty = GoodAccountData()
 
@@ -100,6 +145,8 @@ struct GoodAccountData: Equatable {
             }
         }
         data.unread = Int(gpDouble(raw["unread"]) ?? 0)
+        data.vaultBackupAtMs = gpDouble(raw["vaultBackupAtMs"]) ?? 0
+        data.storage = GoodStorageStatus.parse(raw["storage"] as? [String: Any])
         return data
     }
 }
@@ -236,6 +283,7 @@ enum GoodVaultKey {
 
 enum GoodSettingsPage {
     case vault
+    case storage
     case profile
     case pals
     case privacy
@@ -291,7 +339,15 @@ struct GoodSettingsRoot: View {
                 .foregroundStyle(GoodStyle.ink)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            GoodDoneButton(title: "Done", action: onClose)
+            GoodDoneButton(title: "Done") {
+                // On a subpage, Done saves and returns to the Settings list; on
+                // the Settings root, it returns to the screen that opened it.
+                if page != nil {
+                    page = nil
+                } else {
+                    onClose()
+                }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
@@ -328,6 +384,7 @@ struct GoodSettingsRoot: View {
         if let page {
             switch page {
             case .vault: GoodVaultPage(store: store)
+            case .storage: GoodStoragePage(store: store)
             case .profile: GoodProfilePage(store: store)
             case .pals: GoodPalsPage(store: store)
             case .privacy: GoodPrivacyPage(store: store)
@@ -350,6 +407,7 @@ struct GoodSettingsRoot: View {
     private func pageTitle(_ page: GoodSettingsPage) -> String {
         switch page {
         case .vault: return "Vault"
+        case .storage: return "Storage"
         case .profile: return "Profile"
         case .pals: return "Pals"
         case .privacy: return "Privacy"
@@ -567,6 +625,16 @@ struct GoodSettingsMain: View {
             Section {
                 GoodSettingsRow(symbol: "archivebox.fill", title: "Vault", detail: "\(data.vault.count)", showsChevron: true) {
                     onOpen(.vault)
+                }
+                .listRowBackground(GoodStyle.card)
+                GoodSettingsRow(
+                    symbol: "externaldrive.fill",
+                    title: "Storage",
+                    detail: data.storage.monthLimit > 0 ? "\(data.storage.uploads)/\(data.storage.monthLimit) uploads" : "",
+                    tint: GoodStyle.amber,
+                    showsChevron: true
+                ) {
+                    onOpen(.storage)
                 }
                 .listRowBackground(GoodStyle.card)
                 GoodSettingsRow(symbol: "person.fill", title: "Profile", showsChevron: true) {
@@ -899,6 +967,9 @@ struct GoodVaultPage: View {
     @State private var code = ""
     @State private var lockError = ""
     @State private var unlocking = false
+    @State private var backupPrompt = false
+    @State private var restorePrompt = false
+    @State private var backupCode = ""
 
     private var data: GoodAccountData { store.data }
 
@@ -1099,6 +1170,14 @@ struct GoodVaultPage: View {
                         making = making == "folder" ? "" : "folder"
                         draftName = ""
                     }
+                    GoodVaultChip(title: "Backup now", on: false, symbol: "arrow.up.doc.fill") {
+                        backupCode = ""
+                        backupPrompt = true
+                    }
+                    GoodVaultChip(title: "Restore", on: false, symbol: "arrow.down.doc.fill") {
+                        backupCode = ""
+                        restorePrompt = true
+                    }
                     if data.vaultLock != nil {
                         GoodVaultChip(title: "Lock vault", on: false, symbol: "lock.fill") {
                             session.lock()
@@ -1106,6 +1185,41 @@ struct GoodVaultPage: View {
                     }
                 }
             }
+            if data.vaultBackupAtMs > 0 {
+                Text("Last encrypted backup \(Date(timeIntervalSince1970: data.vaultBackupAtMs / 1000).formatted(.dateTime.month(.abbreviated).day().hour().minute())). One 256 KB encrypted file in Storage, secured by your vault passcode.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(GoodStyle.dim)
+                    .lineSpacing(2)
+            } else {
+                Text("Encrypted vault backup has not been created yet. It uses one overwrite-only file in Storage, secured by your vault passcode.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(GoodStyle.dim)
+                    .lineSpacing(2)
+            }
+        }
+        .alert("Encrypt vault backup", isPresented: $backupPrompt) {
+            SecureField("Vault passcode", text: $backupCode)
+                .keyboardType(.numberPad)
+            Button("Back up") {
+                let code = backupCode
+                backupCode = ""
+                store.send(["type": "vaultBackup", "passcode": code])
+            }
+            Button("Cancel", role: .cancel) { backupCode = "" }
+        } message: {
+            Text("Enter your vault passcode. The vault is encrypted on this phone and saved as one 256 KB file in Storage.")
+        }
+        .alert("Restore vault backup", isPresented: $restorePrompt) {
+            SecureField("Vault passcode", text: $backupCode)
+                .keyboardType(.numberPad)
+            Button("Restore") {
+                let code = backupCode
+                backupCode = ""
+                store.send(["type": "vaultRestore", "passcode": code])
+            }
+            Button("Cancel", role: .cancel) { backupCode = "" }
+        } message: {
+            Text("Enter the vault passcode used for the backup. Your current vault items are replaced by the backup.")
         }
     }
 
@@ -1514,6 +1628,139 @@ struct GoodPalsPage: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Storage
+
+struct GoodStoragePage: View {
+    @ObservedObject var store: GoodAccountStore
+
+    private var storage: GoodStorageStatus { store.data.storage }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                GoodGroupCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Monthly uploads")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GoodStyle.dim)
+                        HStack(spacing: 8) {
+                            storageStat("\(storage.uploads)", "\(storage.monthLimit) month")
+                            storageStat("\(storage.dayUploads)", "\(storage.dayLimit) today")
+                        }
+                        if !storage.message.isEmpty && (storage.paused || storage.ownerOverride) {
+                            HStack(spacing: 8) {
+                                Image(systemName: storage.canUpload ? "clock.badge.exclamationmark.fill" : "lock.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(GoodStyle.amber)
+                                Text(storage.message)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(GoodStyle.ink)
+                                    .lineLimit(4)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(GoodStyle.amber.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        if !storage.resetText.isEmpty {
+                            Text("Upload counts reset on \(storage.resetText) (UTC).")
+                                .font(.system(size: 12))
+                                .foregroundStyle(GoodStyle.dim)
+                        }
+                    }
+                    .padding(14)
+                }
+                GoodGroupCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Stored data")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GoodStyle.dim)
+                        Text("\(storage.storedText) of \(storage.storedLimitText)")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(GoodStyle.ink)
+                        ProgressView(value: Double(max(0, min(100, storage.storedPercent))), total: 100)
+                            .tint(GoodStyle.blue)
+                        Text("Photos, files, voice notes, avatars, album photos, secure drops and the vault backup all count here.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(GoodStyle.dim)
+                            .lineSpacing(2)
+                    }
+                    .padding(14)
+                }
+                if storage.owner {
+                    GoodGroupCard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Toggle(isOn: Binding(
+                                get: { storage.manualPause },
+                                set: { next in
+                                    store.send(["type": "storagePause", "paused": next])
+                                }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Pause uploads for everyone")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(GoodStyle.ink)
+                                    Text("Stops every upload, including yours, until switched back on.")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(GoodStyle.dim)
+                                }
+                            }
+                            .tint(GoodStyle.blue)
+                            if storage.auditPause {
+                                Text("The weekly audit has paused uploads at 80% of the budget.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(GoodStyle.amber)
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+                GoodGroupCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Weekly usage audit")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GoodStyle.dim)
+                        Text(storage.auditText.isEmpty ? "No audit yet. It runs weekly." : storage.auditText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(GoodStyle.ink)
+                            .lineSpacing(2)
+                        Text("App Check")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GoodStyle.dim)
+                            .padding(.top, 4)
+                        Text(storage.appCheckText.isEmpty ? "Off" : storage.appCheckText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(GoodStyle.ink)
+                    }
+                    .padding(14)
+                }
+                Text("Free plan limits: 5 GB stored, 5,000 uploads and 50,000 downloads a month. The app stops at 3.5 GB stored, 2,500 uploads a month and 80 a day, so the free tier is never exceeded.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(GoodStyle.dim)
+                    .lineSpacing(2)
+                    .padding(.horizontal, 4)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
+        }
+    }
+
+    private func storageStat(_ value: String, _ label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(GoodStyle.ink)
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(GoodStyle.dim)
+        }
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .background(GoodStyle.card2)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 

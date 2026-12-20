@@ -441,14 +441,27 @@ struct GoodTabPickerView: View {
 
     private var pinnedSection: some View {
         Section {
-            ForEach(GoodTabs.all.filter(\.pinned)) { tab in
-                row(tab, on: true, pinned: true)
-                    .listRowBackground(GoodStyle.card)
+            HStack(spacing: 10) {
+                Image(systemName: "eye")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(GoodStyle.blue)
+                    .frame(width: 28, height: 28)
+                    .background(GoodStyle.card2)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("All screens")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(GoodStyle.ink)
+                    Text("The raised center button is always here")
+                        .font(.system(size: 12))
+                        .foregroundStyle(GoodStyle.dim)
+                }
             }
+            .listRowBackground(GoodStyle.card)
         } header: {
-            Text("Pinned")
+            Text("Center button")
         } footer: {
-            Text("Home and Settings always stay on the bottom bar.")
+            Text("The four side slots are yours: pick and order them below, or edit them in the All Screens grid.")
         }
     }
 
@@ -456,7 +469,7 @@ struct GoodTabPickerView: View {
     private var onBarSection: some View {
         Section {
             if prefs.selectedOptionalTabs.isEmpty {
-                Text("No extra tabs yet. Pick up to three below.")
+                Text("No side tabs yet. Pick up to four below.")
                     .font(.system(size: 14))
                     .foregroundStyle(GoodStyle.dim)
                     .listRowBackground(GoodStyle.card)
@@ -471,7 +484,7 @@ struct GoodTabPickerView: View {
                 }
             }
         } header: {
-            Text("On the bar (\(prefs.selectedOptionalTabs.count)/3)")
+            Text("On the bar (\(prefs.selectedOptionalTabs.count)/\(GoodTabs.maxTabs)")
         } footer: {
             Text("Drag the handles to change the order. Tap a tab below to add or remove it.")
         }
@@ -504,13 +517,13 @@ struct GoodTabPickerView: View {
                 Spacer(minLength: 6)
                 Image(systemName: "plus.circle.fill")
                     .font(.system(size: 20))
-                    .foregroundStyle(prefs.selectedOptionalTabs.count >= 3 ? GoodStyle.dim.opacity(0.4) : GoodStyle.blue)
+                    .foregroundStyle(prefs.selectedOptionalTabs.count >= GoodTabs.maxTabs ? GoodStyle.dim.opacity(0.4) : GoodStyle.blue)
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(prefs.selectedOptionalTabs.count >= 3)
+        .disabled(prefs.selectedOptionalTabs.count >= GoodTabs.maxTabs)
         .listRowBackground(GoodStyle.card)
     }
 

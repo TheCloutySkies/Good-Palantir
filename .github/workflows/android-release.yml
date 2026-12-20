@@ -1,0 +1,201 @@
+# Build the Good Palantir Android APK and attach it to a GitHub Release.
+#
+# Run it from Actions → "Android APK release" → Run workflow, or push a tag
+# like v1.0.0. The web bundle is built with `npm run build:android`, synced
+# into android/ with Capacitor, and assembled with Gradle on GitHub's runner
+# (no Android Studio or SDK is needed on this Mac).
+#
+# Optional repository secrets:
+#   ANDROID_KEYSTORE_BASE64    base64 of the upload keystore (one line or wrapped)
+#   ANDROID_KEYSTORE_PASSWORD  keystore password
+#   ANDROID_KEY_ALIAS          key alias, usually upload
+#   ANDROID_KEY_PASSWORD        key password
+#   GOOGLE_SERVICES_JSON       contents of android/app/google-services.json for native Google Sign-In
+#
+# Without the signing secrets the release carries a debug-signed APK. Without
+# GOOGLE_SERVICES_JSON the APK still works for email and anonymous accounts.
+name: Android APK release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag, e.g. v1.0.0 (blank makes v0.1.<run number>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-release
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            TAG="${{ inputs.version }}"
+          else
+            TAG="v0.1.${{ github.run_number }}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          VERSION_NAME="${TAG#v}"
+          VERSION_CODE="${{ github.run_number }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG (versionName=$VERSION_NAME, versionCode=$VERSION_CODE)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: Documents/SuperMap/SuperMap/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install the Android SDK that Capacitor 9 targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install "platforms;android-37.1" "build-tools;37.0.0" "platform-tools"
+
+      - name: Install web dependencies
+        working-directory: Documents/SuperMap/SuperMap
+        run: npm ci --no-audit --no-fund
+
+      - name: Build the Android web bundle
+        working-directory: Documents/SuperMap/SuperMap
+        run: npm run build:android
+
+      - name: Sync the Capacitor Android project
+        working-directory: Documents/SuperMap/SuperMap
+        run: npx cap sync android
+
+      - name: Add Firebase Android config when provided
+        working-directory: Documents/SuperMap/SuperMap
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            case "$GOOGLE_SERVICES_JSON" in
+              \{*) printf '%s\n' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json ;;
+              *) printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > android/app/google-services.json ;;
+            esac
+            echo "GOOGLE_SIGNED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON is not set; this APK will not have native Google Sign-In."
+            echo "GOOGLE_SIGNED=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Add release signing key when provided
+        working-directory: Documents/SuperMap/SuperMap
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+            cat > android/key.properties <<EOF
+          storeFile=app/upload-keystore.jks
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+            echo "SIGNED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Android signing secrets are incomplete; publishing a debug APK."
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build the APK
+        working-directory: Documents/SuperMap/SuperMap
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          chmod +x android/gradlew
+          cd android
+          if [ "$SIGNED" = "true" ]; then
+            ./gradlew --no-daemon assembleRelease \
+              -PappVersionCode="$VERSION_CODE" \
+              -PappVersionName="$VERSION_NAME"
+            APK_NAME="good-palantir-${VERSION_NAME}-android.apk"
+            cp app/build/outputs/apk/release/app-release.apk \
+              "$GITHUB_WORKSPACE/$APK_NAME"
+          else
+            ./gradlew --no-daemon assembleDebug \
+              -PappVersionCode="$VERSION_CODE" \
+              -PappVersionName="$VERSION_NAME"
+            APK_NAME="good-palantir-${VERSION_NAME}-android-debug.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk \
+              "$GITHUB_WORKSPACE/$APK_NAME"
+          fi
+          echo "APK_FILE=$APK_NAME" >> "$GITHUB_ENV"
+
+      - name: Write release notes
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Android APK for Good Palantir ${VERSION_NAME}."
+            echo
+            echo "- Package: \`org.cloutyskies.goodpalantir\`"
+            echo "- Web shell: the same React build and Render API as the iPhone wrapper"
+            if [ "$SIGNED" = "true" ]; then
+              echo "- Signing: release key from repository secrets"
+            else
+              echo "- Signing: debug key (add the Android signing secrets so later builds update over this one)"
+            fi
+            if [ "$GOOGLE_SIGNED" = "true" ]; then
+              echo "- Google Sign-In: packaged with Firebase \`google-services.json\`"
+            else
+              echo "- Google Sign-In: not configured in this build; email and anonymous accounts work"
+            fi
+            echo
+            echo "Install: download the APK on an Android phone, open it and allow install unknown apps."
+          } > android-release-notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Good Palantir ${{ steps.version.outputs.version_name }} (Android)
+          body_path: android-release-notes.md
+          files: ${{ env.APK_FILE }}
+          fail_on_unmatched_files: true

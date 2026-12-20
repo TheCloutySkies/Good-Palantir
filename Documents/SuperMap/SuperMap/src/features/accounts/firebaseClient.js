@@ -3,6 +3,7 @@ import { getAuth, indexedDBLocalPersistence, initializeAuth } from 'firebase/aut
 import { getFirestore } from 'firebase/firestore'
 import { getStorage } from 'firebase/storage'
 import { isNativeApp } from '../../lib/nativePlatform'
+import { initAppCheck } from '../../lib/appCheck'
 
 const ENV = import.meta.env
 
@@ -41,6 +42,7 @@ export function getAccountsFirebase() {
   if (!firebaseReady) return null
   if (!firebaseSingleton) {
     const app = getApps().length ? getApp() : initializeApp(firebaseConfig)
+    if (firebaseConfig.storageBucket) initAppCheck(app).catch(() => {})
     firebaseSingleton = {
       app,
       auth: createAuth(app),

@@ -9,6 +9,7 @@ import {
   setVisualsPrefs,
 } from '../constants'
 import XpListview from './xp/XpListview'
+import StorageUsagePanel from '../features/accounts/StorageUsagePanel'
 
 const TAB_LABELS = {
   osintMap: 'OSINT Map',
@@ -186,6 +187,7 @@ export default function SettingsView({ apiBase, onVisualsChange }) {
     { id: 'tabs', label: 'Tab visibility' },
     { id: 'xhandles', label: 'X (Twitter) handles' },
     { id: 'stocktickers', label: 'Stock tickers' },
+    { id: 'storage', label: 'Storage' },
   ]
 
   const handleColumns = [
@@ -388,6 +390,13 @@ export default function SettingsView({ apiBase, onVisualsChange }) {
             )}
           </fieldset>
         )}
+
+        {activeSection === 'storage' && (
+          <fieldset>
+            <legend>Storage</legend>
+            <StorageUsagePanel />
+          </fieldset>
+        )}
       </div>
 
       <div className="xp-page-actions">
@@ -401,11 +410,19 @@ export default function SettingsView({ apiBase, onVisualsChange }) {
           type="button"
           onClick={() => {
             apply()
-            navigate('/')
+            // Back to wherever Settings was opened from (the tab or screen),
+            // never always Home. The dashboard is the fallback on a cold load.
+            try {
+              if (window.history.length > 1) {
+                navigate(-1)
+                return
+              }
+            } catch { /* no history */ }
+            navigate('/dashboard')
           }}
           disabled={configSaving}
         >
-          OK
+          Done
         </button>
       </div>
     </div>

@@ -7,7 +7,7 @@ import SocialView from '../features/social/SocialView'
 export default function MobileBulletin() {
   return (
     <div className="mob-stack mob-social">
-      <SocialView embedded />
+      <SocialView embedded ppn />
     </div>
   )
 }

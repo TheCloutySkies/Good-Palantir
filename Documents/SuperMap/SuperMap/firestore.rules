@@ -144,7 +144,44 @@ service cloud.firestore {
         && (!data.keys().hasAny(['topFriends'])
           || (data.topFriends is list && data.topFriends.size() <= 12))
         && (!data.keys().hasAny(['profileViews']) || data.profileViews is number)
-        && (!data.keys().hasAny(['lastActiveMs']) || data.lastActiveMs is number);
+        && (!data.keys().hasAny(['lastActiveMs']) || data.lastActiveMs is number)
+        && (!data.keys().hasAny(['photoPath']) || data.photoPath == null || (data.photoPath is string && data.photoPath.size() <= 200))
+        && (!data.keys().hasAny(['photoBytes']) || data.photoBytes == null || data.photoBytes is number)
+        // E2EE identity public half: only the P-256 curve point, never a private key.
+        && (!data.keys().hasAny(['e2eePublicKey']) || data.e2eePublicKey == null
+          || (data.e2eePublicKey is map
+            && data.e2eePublicKey.keys().hasOnly(['kty', 'crv', 'x', 'y'])
+            && data.e2eePublicKey.get('kty', '') == 'EC'
+            && data.e2eePublicKey.get('crv', '') == 'P-256'
+            && data.e2eePublicKey.get('x', null) is string
+            && data.e2eePublicKey.get('x', '').size() <= 128
+            && data.e2eePublicKey.get('y', null) is string
+            && data.e2eePublicKey.get('y', '').size() <= 128))
+        && (!data.keys().hasAny(['e2eeKeyId']) || data.e2eeKeyId == null
+          || (data.e2eeKeyId is string && data.e2eeKeyId.size() <= 64));
+    }
+    function usageNumbersValid(data) {
+      return data.keys().hasAny(['month']) && data.month is string && data.month.size() == 7
+        && data.keys().hasAny(['uploads']) && data.uploads is number && data.uploads >= 0
+        && data.keys().hasAny(['day']) && data.day is string && data.day.size() == 10
+        && data.keys().hasAny(['dayUploads']) && data.dayUploads is number && data.dayUploads >= 0
+        && data.keys().hasAny(['storedBytes']) && data.storedBytes is number && data.storedBytes >= 0
+        && data.keys().hasAny(['updatedAtMs']) && data.updatedAtMs is number;
+    }
+    function storageUsageUpdate() {
+      let old = resource.data;
+      let next = request.resource.data;
+      let monthOk = next.month == old.month
+        ? next.uploads >= 0 && next.uploads <= old.uploads + 1
+        : next.uploads >= 0 && next.uploads <= 1;
+      let dayOk = next.day == old.day
+        ? next.dayUploads >= 0 && next.dayUploads <= old.dayUploads + 1
+        : next.dayUploads >= 0 && next.dayUploads <= 1;
+      let bytesOk = next.storedBytes <= old.storedBytes + 5242944
+        && (old.storedBytes <= 5242944 || next.storedBytes >= old.storedBytes - 5242944);
+      return changedOnly(['month', 'uploads', 'day', 'dayUploads', 'storedBytes', 'updatedAtMs'])
+        && usageNumbersValid(next)
+        && monthOk && dayOk && bytesOk;
     }
     function profileViewChange(uid) {
       return signedIn()
@@ -264,6 +301,44 @@ service cloud.firestore {
             || (notGuest() && uid == request.auth.uid && resource.data.get('ownerUid', null) == request.auth.uid);
         }
       }
+
+      // Push device tokens: owner-only, bounded fields, at most a few devices
+      // per account (the client prunes to five).
+      match /devices/{deviceId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && request.resource.data.keys().hasOnly(['token', 'platform', 'enabled', 'createdAtMs', 'updatedAtMs'])
+          && request.resource.data.token is string
+          && request.resource.data.token.size() > 0
+          && request.resource.data.token.size() <= 4096
+          && request.resource.data.platform in ['ios', 'android', 'web']
+          && request.resource.data.enabled is bool
+          && request.resource.data.updatedAtMs is number;
+        allow delete: if isOwner(uid);
+      }
+      // PPN's notification inbox: the owner reads, marks read and deletes; a
+      // signed-in actor may write one bounded notification for the recipient.
+      match /notifications/{notificationId} {
+        allow read, delete: if isOwner(uid);
+        allow update: if isOwner(uid)
+          && changedOnly(['read'])
+          && request.resource.data.read is bool;
+        allow create: if notGuest()
+          && notBanned()
+          && request.resource.data.recipientUid == uid
+          && request.resource.data.actorUid == request.auth.uid
+          && request.resource.data.actorUid != uid
+          && request.resource.data.type in ['mention', 'pal', 'comment', 'reaction', 'event', 'poll', 'message']
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 160
+          && request.resource.data.read == false
+          && request.resource.data.createdAtMs is number
+          && request.resource.data.get('targetId', '') is string
+          && request.resource.data.get('targetId', '').size() <= 120
+          && request.resource.data.get('targetType', '') is string
+          && request.resource.data.get('targetType', '').size() <= 40;
+      }
     }
 
     // Two cross-account lists are collection-group queries:
@@ -360,6 +435,62 @@ service cloud.firestore {
       allow delete: if isAdmin() || (notGuest() && resource.data.authorUid == request.auth.uid);
     }
 
+    // Top-level photo albums used by the social page. Everyone signed in reads;
+    // the owner creates and deletes albums and photos.
+    match /albums/{albumId} {
+      allow read: if signedIn();
+      allow create: if notGuest()
+        && notBanned()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 100;
+      allow update: if isAdmin()
+        || (notGuest() && resource.data.ownerUid == request.auth.uid
+          && request.resource.data.ownerUid == request.auth.uid);
+      allow delete: if isAdmin() || (notGuest() && resource.data.ownerUid == request.auth.uid);
+      match /photos/{photoId} {
+        allow read: if signedIn();
+        allow create: if notGuest()
+          && notBanned()
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.url is string
+          && request.resource.data.url.size() > 0
+          && request.resource.data.url.size() <= 1000;
+        allow update: if false;
+        allow delete: if isAdmin() || (notGuest() && resource.data.ownerUid == request.auth.uid);
+      }
+    }
+
+    // Storage budget documents: every signed-in client may read them, the
+    // client may only move the bounded counters, and only the verified owner
+    // may change the budget or flip the manual pause switch.
+    match /config/storageBudget {
+      allow read: if signedIn();
+      allow create, update: if isVerifiedOwnerEmail()
+        && request.resource.data.keys().hasOnly([
+          'monthLimit', 'dayLimit', 'storedBytesLimit', 'manualPause', 'auditPause',
+          'audit', 'updatedAtMs'
+        ])
+        && (!request.resource.data.keys().hasAny(['monthLimit']) || request.resource.data.monthLimit is number)
+        && (!request.resource.data.keys().hasAny(['dayLimit']) || request.resource.data.dayLimit is number)
+        && (!request.resource.data.keys().hasAny(['storedBytesLimit']) || request.resource.data.storedBytesLimit is number)
+        && (!request.resource.data.keys().hasAny(['manualPause']) || request.resource.data.manualPause is bool)
+        && (!request.resource.data.keys().hasAny(['auditPause']) || request.resource.data.auditPause is bool)
+        && (!request.resource.data.keys().hasAny(['updatedAtMs']) || request.resource.data.updatedAtMs is number);
+    }
+    match /config/storageUsage {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['month', 'uploads', 'day', 'dayUploads', 'storedBytes', 'updatedAtMs'])
+        && usageNumbersValid(request.resource.data)
+        && request.resource.data.uploads <= 1
+        && request.resource.data.dayUploads <= 1
+        && request.resource.data.storedBytes <= 5242944;
+      allow update: if signedIn() && storageUsageUpdate();
+      allow delete: if false;
+    }
+
     // Bulletins are the public social feed: anyone signed in reads, real
     // accounts write, and each bulletin owns its comment subcollection.
     match /bulletins/{bulletinId} {
@@ -388,6 +519,75 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isAdmin() || (notGuest() && resource.data.authorUid == request.auth.uid);
       }
+    }
+
+    // PPN polls: real accounts create a bounded poll with 2-4 options. A vote is
+    // the only change any account may make, and only its own entry in `votes`.
+    match /ppn_polls/{pollId} {
+      allow read: if true;
+      allow create: if notGuest()
+        && notBanned()
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.question is string
+        && request.resource.data.question.size() > 0
+        && request.resource.data.question.size() <= 180
+        && request.resource.data.options is list
+        && request.resource.data.options.size() >= 2
+        && request.resource.data.options.size() <= 4
+        && request.resource.data.votes is map
+        && request.resource.data.votes.size() == 0
+        && request.resource.data.createdAtMs is number
+        && request.resource.data.expiresAtMs is number
+        && request.resource.data.expiresAtMs > request.resource.data.createdAtMs
+        && request.resource.data.expiresAtMs <= request.resource.data.createdAtMs + 2592000000;
+      allow update: if isAdmin()
+        || (notGuest() && resource.data.authorUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['question', 'options', 'expiresAtMs']))
+        || (signedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
+          && request.resource.data.votes.diff(resource.data.get('votes', {})).affectedKeys().hasOnly([request.auth.uid])
+          && request.resource.data.votes[request.auth.uid] is number
+          && request.resource.data.votes[request.auth.uid] >= 0
+          && request.resource.data.votes[request.auth.uid] < 4
+          && request.resource.data.votes.size() <= 5000);
+      allow delete: if isAdmin() || (notGuest() && resource.data.authorUid == request.auth.uid);
+    }
+
+    // PPN events: real accounts create; attendees RSVP by adding or removing
+    // themselves; the author may edit or delete.
+    match /ppn_events/{eventId} {
+      allow read: if true;
+      allow create: if notGuest()
+        && notBanned()
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 800
+        && request.resource.data.place is string
+        && request.resource.data.place.size() <= 160
+        && request.resource.data.startAtMs is number
+        && request.resource.data.endAtMs is number
+        && request.resource.data.endAtMs >= request.resource.data.startAtMs
+        && request.resource.data.attendeeUids == [request.auth.uid]
+        && request.resource.data.createdAtMs is number;
+      allow update: if isAdmin()
+        || (notGuest() && resource.data.authorUid == request.auth.uid
+          && request.resource.data.authorUid == request.auth.uid)
+        || (notGuest()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attendeeUids'])
+          && request.resource.data.attendeeUids is list
+          && request.resource.data.attendeeUids.size() <= 500
+          && (
+            (!resource.data.get('attendeeUids', []).hasAll([request.auth.uid])
+              && request.resource.data.attendeeUids.hasAll([request.auth.uid])
+              && request.resource.data.attendeeUids.size() == resource.data.get('attendeeUids', []).size() + 1)
+            || (resource.data.get('attendeeUids', []).hasAll([request.auth.uid])
+              && !request.resource.data.attendeeUids.hasAll([request.auth.uid])
+              && request.resource.data.attendeeUids.size() == resource.data.get('attendeeUids', []).size() - 1)
+          ));
+      allow delete: if isAdmin() || (notGuest() && resource.data.authorUid == request.auth.uid);
     }
 
     // The public activity stream. Entries are immutable and owned by their actor.
@@ -496,7 +696,7 @@ service cloud.firestore {
       // (kind is here so a DM made without one can be stamped 'dm'; membersKept
       // keeps its value the same).
       function updateFields() {
-        return ['kind', 'members', 'unread', 'box', 'readAtMs', 'requests', 'disappearMs', 'updatedAtMs', 'updatedAt', 'lastBody', 'lastSender', 'createdBy'];
+        return ['kind', 'members', 'unread', 'box', 'pinned', 'muted', 'readAtMs', 'requests', 'disappearMs', 'updatedAtMs', 'updatedAt', 'lastBody', 'lastSender', 'createdBy'];
       }
       function boundedUpdate() {
         let data = request.resource.data;
@@ -506,6 +706,14 @@ service cloud.firestore {
           && data.get('unread', {}).size() <= 60
           && data.get('members', {}).size() <= 60
           && data.get('requests', {}).size() <= 60
+          // Pin and mute are per-account maps: only the signed-in account may
+          // move its own row, and each value stays a boolean.
+          && data.get('pinned', {}).diff(resource.data.get('pinned', {})).affectedKeys().hasOnly([request.auth.uid])
+          && data.get('muted', {}).diff(resource.data.get('muted', {})).affectedKeys().hasOnly([request.auth.uid])
+          && (!data.keys().hasAny(['pinned']) || (data.pinned is map && data.pinned.size() <= 60))
+          && (!data.keys().hasAny(['muted']) || (data.muted is map && data.muted.size() <= 60))
+          && (!data.get('pinned', {}).keys().hasAny([request.auth.uid]) || data.pinned[request.auth.uid] is bool)
+          && (!data.get('muted', {}).keys().hasAny([request.auth.uid]) || data.muted[request.auth.uid] is bool)
           && (!data.keys().hasAny(['lastBody'])
             || (data.get('lastBody', null) is string && data.get('lastBody', '').size() <= 140))
           && (!data.keys().hasAny(['lastSender'])
@@ -581,6 +789,19 @@ service cloud.firestore {
               && request.resource.data.get('body', '').size() > 0)
             || request.resource.data.keys().hasAny(['media', 'item'])
           )
+          // An encrypted envelope carries the ciphertext and one bounded wrap
+          // per member; the plaintext stays in the envelope, not in `body`.
+          && (!request.resource.data.keys().hasAny(['e2ee'])
+            || (request.resource.data.e2ee is map
+              && request.resource.data.e2ee.get('v', 0) == 1
+              && request.resource.data.e2ee.get('alg', '') == 'P-256+HKDF-SHA256+A256GCM'
+              && request.resource.data.e2ee.get('iv', null) is string
+              && request.resource.data.e2ee.get('iv', '').size() <= 64
+              && request.resource.data.e2ee.get('ct', null) is string
+              && request.resource.data.e2ee.get('ct', '').size() > 0
+              && request.resource.data.e2ee.get('ct', '').size() <= 12000
+              && request.resource.data.e2ee.get('wraps', null) is list
+              && request.resource.data.e2ee.get('wraps', []).size() <= 60))
           && (!request.resource.data.keys().hasAny(['body'])
             || (request.resource.data.get('body', null) is string
               && request.resource.data.get('body', '').size() <= 4000))
@@ -589,14 +810,14 @@ service cloud.firestore {
             || (
               request.resource.data.get('expiresAtMs', null) is number
               && request.resource.data.get('expiresAtMs', 0) >= request.time.toMillis() - 120000
-              && request.resource.data.get('expiresAtMs', 0) <= request.time.toMillis() + 2764800000
+              && request.resource.data.get('expiresAtMs', 0) <= request.time.toMillis() + 7776300000
             )
           )
-          // A disappearing photo never stays longer than a week.
+          // An attachment never stays longer than 90 days.
           && (
             !request.resource.data.keys().hasAny(['media'])
             || !request.resource.data.keys().hasAny(['expiresAtMs'])
-            || request.resource.data.get('expiresAtMs', 0) <= request.time.toMillis() + 604800000
+            || request.resource.data.get('expiresAtMs', 0) <= request.time.toMillis() + 7776300000
           );
         // A reaction is the one change a message allows: reactions only, by a
         // member (or any signed-in account in a public room), and bounded.
@@ -636,8 +857,15 @@ service cloud.firestore {
       allow get: if true;
       allow list: if false;
       allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.expiresAtMs is number
-        && request.resource.data.expiresAtMs <= request.time.toMillis() + 600000;
+        && request.resource.data.expiresAtMs > request.time.toMillis()
+        && request.resource.data.expiresAtMs <= request.time.toMillis() + 605100000
+        && request.resource.data.size is number
+        && request.resource.data.size <= 5 * 1024 * 1024 + 64
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 160;
       allow update: if false;
       // Only the sweeper (Admin SDK, which bypasses rules) deletes a drop.
       allow delete: if false;

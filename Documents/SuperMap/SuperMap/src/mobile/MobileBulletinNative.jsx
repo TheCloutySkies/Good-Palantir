@@ -62,6 +62,7 @@ import {
   updateSocialProfile,
 } from '../features/social/socialApi'
 import { isNativeApp } from '../lib/nativePlatform'
+import { subscribeStorageBudget } from '../lib/storageBudget'
 
 const GoodPhone = registerPlugin('GoodPhone')
 
@@ -232,6 +233,7 @@ export default function MobileBulletinNative() {
 
   const alive = useRef(true)
   const presented = useRef(false)
+  const budgetRef = useRef(null)
   const state = useRef({
     boards: [],
     threads: [],
@@ -325,6 +327,14 @@ export default function MobileBulletinNative() {
       error: current.error,
       busy: current.busy,
       themes: SOCIAL_THEMES.map((theme) => ({ id: theme.id, label: theme.label })),
+      budget: budgetRef.current
+        ? {
+          canUpload: Boolean(budgetRef.current.canUpload),
+          paused: Boolean(budgetRef.current.paused),
+          ownerOverride: Boolean(budgetRef.current.ownerOverride),
+          message: String(budgetRef.current.message || ''),
+        }
+        : null,
     }
     if (!presented.current || forcePresent) {
       presented.current = true
@@ -333,6 +343,15 @@ export default function MobileBulletinNative() {
       GoodPhone.updateBulletin({ data: payload }).catch(() => {})
     }
   }
+
+  useEffect(() => {
+    if (!user) { budgetRef.current = null; return undefined }
+    return subscribeStorageBudget(user, (snapshot) => {
+      budgetRef.current = snapshot
+      push()
+    })
+    // push reads live refs, so it is stable for this subscription.
+  }, [user])
 
   useEffect(() => {
     if (!isNativeApp()) return undefined
@@ -922,7 +941,9 @@ export default function MobileBulletinNative() {
         const result = await deleteAlbumPhoto({
           id: photo.id,
           albumId: state.current.albumId,
+          ownerUid: rawPhoto?.ownerUid || photo.ownerUid || state.current.album?.ownerUid || me?.uid || '',
           path: rawPhoto?.path || '',
+          size: Number(rawPhoto?.size || 0),
         })
         if (!result?.ok) fail('Could not delete the photo.')
         else state.current.error = ''

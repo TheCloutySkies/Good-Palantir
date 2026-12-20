@@ -9,15 +9,22 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSuperMapAccount } from '../accounts/SuperMapAccounts'
 import { personTitle } from '../accounts/accountIdentity'
 import {
+  acceptConversationRequest,
   addThreadPost,
   createBoard,
   createThread,
+  declineConversationRequest,
   ensureStarterBoards,
   joinBoard,
   leaveBoard,
+  markConversationRead,
+  muteConversation,
+  pinConversation,
   searchDiscoverableUsers,
+  setConversationBox,
   setThreadSticky,
   subscribeBoards,
+  subscribeConversations,
   subscribeLatestThreads,
   subscribePosts,
   subscribeThreads,
@@ -51,18 +58,38 @@ import {
   touchProfilePresence,
   updateSocialProfile,
 } from './socialApi'
+import {
+  createEvent,
+  createPoll,
+  deleteEvent,
+  deletePoll,
+  notifyMentions,
+  pollTally,
+  pushNotification,
+  rsvpEvent,
+  subscribeEvents,
+  subscribePolls,
+  votePoll,
+} from './ppnApi'
 import SocialProfile from './SocialProfile'
 import { AlbumPhotos } from './Albums'
 import './Social.css'
 
-const TABS = [
+/** PPN's top tabs. The Profile tab is its own bottom-bar screen on a phone. */
+const PPN_TABS = [
   { id: 'feed', label: 'Feed' },
-  { id: 'bulletins', label: 'Bulletins' },
+  { id: 'pals', label: 'Pals' },
   { id: 'groups', label: 'Groups' },
   { id: 'albums', label: 'Albums' },
-  { id: 'pals', label: 'Pals' },
-  { id: 'profile', label: 'Profile' },
+  { id: 'messages', label: 'Messages' },
 ]
+const TABS = [...PPN_TABS, { id: 'profile', label: 'Profile' }]
+
+function eventDate(ms) {
+  const date = new Date(Number(ms) || 0)
+  if (!Number.isFinite(date.getTime()) || !ms) return ''
+  return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
 
 function when(ms) {
   return activityWhen(ms)
@@ -120,7 +147,16 @@ function BulletinCard({ bulletin, viewer, onOpenProfile, onDelete }) {
     const result = await addBulletinComment({ bulletinId: bulletin.id, author: viewer, body: draft })
     setBusy(false)
     if (!result.ok) setError(result.error || 'Could not post the comment')
-    else setDraft('')
+    else {
+      setDraft('')
+      pushNotification(bulletin.authorUid, {
+        actor: viewer,
+        type: 'comment',
+        text: `${viewer?.displayName || 'Someone'} commented on your post`,
+        targetId: bulletin.id,
+        targetType: 'bulletin',
+      }).catch(() => {})
+    }
   }
 
   async function removeComment(comment) {
@@ -220,8 +256,9 @@ export function LatestBulletin({ onOpen }) {
   )
 }
 
-export default function SocialView({ embedded = false } = {}) {
-  const { user, setOverlay, openPublicProfile, showToast, updateAccount } = useSuperMapAccount()
+export default function SocialView({ embedded = false, ppn = false } = {}) {
+  const { user, setOverlay, openPublicProfile, showToast, updateAccount, openMessages } = useSuperMapAccount()
+  const tabs = ppn ? PPN_TABS : TABS
   const [tab, setTab] = useState('feed')
   const [notice, setNotice] = useState('')
   const [myProfile, setMyProfile] = useState(() => plainProfile(user || {}, user?.uid || ''))
@@ -268,6 +305,24 @@ export default function SocialView({ embedded = false } = {}) {
   const [searching, setSearching] = useState(false)
   const [palError, setPalError] = useState('')
 
+  // PPN polls, events and the Messages tab.
+  const [polls, setPolls] = useState([])
+  const [events, setEvents] = useState([])
+  const [conversations, setConversations] = useState([])
+  const [messagesBox, setMessagesBox] = useState('chats')
+  const [undo, setUndo] = useState(null)
+  const undoRef = useRef(null)
+  const [pollQuestion, setPollQuestion] = useState('')
+  const [pollOptions, setPollOptions] = useState(['', ''])
+  const [pollError, setPollError] = useState('')
+  const [pollBusy, setPollBusy] = useState(false)
+  const [eventTitle, setEventTitle] = useState('')
+  const [eventPlace, setEventPlace] = useState('')
+  const [eventWhen, setEventWhen] = useState('')
+  const [eventAbout, setEventAbout] = useState('')
+  const [eventError, setEventError] = useState('')
+  const [eventBusy, setEventBusy] = useState(false)
+
   const signedIn = Boolean(user?.uid)
   const realAccount = Boolean(user?.uid && user.anonymous !== true)
   const myPalsKey = (myProfile.pals || []).join(',')
@@ -287,6 +342,10 @@ export default function SocialView({ embedded = false } = {}) {
   }, [])
   useEffect(() => subscribeRequests(user?.uid, setRequests), [user?.uid])
   useEffect(() => subscribeSentRequests(user?.uid, setSent), [user?.uid])
+  useEffect(() => subscribePolls(setPolls), [])
+  useEffect(() => subscribeEvents(setEvents), [])
+  useEffect(() => subscribeConversations(user?.uid, setConversations), [user?.uid])
+  useEffect(() => () => { if (undoRef.current) window.clearTimeout(undoRef.current) }, [])
   useEffect(() => {
     if (!user?.uid || !myPalsKey) return undefined
     return subscribePals(myPalsKey.split(','), setPalRows)
@@ -406,7 +465,162 @@ export default function SocialView({ embedded = false } = {}) {
     setBTitle('')
     setBBody('')
     setBMood('')
-    showToast?.({ tone: 'success', message: 'Bulletin posted' })
+    showToast?.({ tone: 'success', message: 'Post published' })
+    notifyMentions({
+      text: `${bTitle} ${bBody}`,
+      author: user,
+      targetId: result.id || '',
+      targetType: 'bulletin',
+      people: visiblePalRows,
+    }).catch(() => {})
+  }
+
+  async function postPoll(event) {
+    event.preventDefault()
+    if (!requireRealUser()) return
+    setPollBusy(true)
+    setPollError('')
+    const result = await createPoll({
+      author: user,
+      question: pollQuestion,
+      options: pollOptions,
+    })
+    setPollBusy(false)
+    if (!result?.ok) {
+      setPollError(result?.error || 'Could not post the poll.')
+      return
+    }
+    setPollQuestion('')
+    setPollOptions(['', ''])
+    showToast?.({ tone: 'success', message: 'Poll posted' })
+    const pals = palsOf(myProfile)
+    if (pals.length) {
+      await Promise.all(pals.slice(0, 8).map((uid) => pushNotification(uid, {
+        actor: user,
+        type: 'poll',
+        text: `${personTitle(myProfile)} posted a poll: ${String(pollQuestion || '').slice(0, 80)}`,
+        targetId: result.id || '',
+        targetType: 'poll',
+      }))).catch(() => {})
+    }
+  }
+
+  async function voteOnPoll(poll, index) {
+    if (!signedIn) { setOverlay?.('auth'); return }
+    const result = await votePoll(poll, user, index)
+    if (!result?.ok && result?.error) showToast?.({ tone: 'danger', message: result.error })
+  }
+
+  async function removePoll(poll) {
+    if (typeof window !== 'undefined' && !window.confirm('Delete this poll?')) return
+    const result = await deletePoll(poll)
+    if (!result?.ok) showToast?.({ tone: 'danger', message: result?.error || 'Could not delete the poll.' })
+  }
+
+  async function postEvent(event) {
+    event.preventDefault()
+    if (!requireRealUser()) return
+    const startAtMs = new Date(eventWhen).getTime()
+    if (!Number.isFinite(startAtMs)) {
+      setEventError('Pick a date and time for the event.')
+      return
+    }
+    setEventBusy(true)
+    setEventError('')
+    const result = await createEvent({
+      author: user,
+      title: eventTitle,
+      description: eventAbout,
+      place: eventPlace,
+      startAtMs,
+    })
+    setEventBusy(false)
+    if (!result?.ok) {
+      setEventError(result?.error || 'Could not post the event.')
+      return
+    }
+    setEventTitle('')
+    setEventPlace('')
+    setEventWhen('')
+    setEventAbout('')
+    showToast?.({ tone: 'success', message: 'Event posted' })
+  }
+
+  async function rsvp(eventRow, going) {
+    if (!signedIn) { setOverlay?.('auth'); return }
+    const result = await rsvpEvent(eventRow, user, going)
+    if (!result?.ok && result?.error) showToast?.({ tone: 'danger', message: result.error })
+  }
+
+  async function removeEvent(eventRow) {
+    if (typeof window !== 'undefined' && !window.confirm('Delete this event?')) return
+    const result = await deleteEvent(eventRow)
+    if (!result?.ok) showToast?.({ tone: 'danger', message: result?.error || 'Could not delete the event.' })
+  }
+
+  /** Chat actions in the Messages tab offer Undo for five seconds. */
+  function offerUndo(label, run) {
+    if (undoRef.current) window.clearTimeout(undoRef.current)
+    setUndo({ label, run })
+    undoRef.current = window.setTimeout(() => {
+      setUndo(null)
+      undoRef.current = null
+    }, 5000)
+  }
+
+  async function runUndo() {
+    if (undoRef.current) window.clearTimeout(undoRef.current)
+    undoRef.current = null
+    const pending = undo
+    setUndo(null)
+    if (!pending) return
+    try { await pending.run() } catch { /* the row stays as it is */ }
+  }
+
+  async function conversationAction(row, action) {
+    if (!row?.id || !user?.uid) return
+    const boxNow = row.box?.[user.uid] || 'inbox'
+    const pinnedNow = Boolean(row.pinned?.[user.uid])
+    const mutedNow = Boolean(row.muted?.[user.uid])
+    if (action === 'pin') {
+      await pinConversation(row.id, user.uid, !pinnedNow)
+      offerUndo(pinnedNow ? 'Chat unpinned' : 'Chat pinned', () => pinConversation(row.id, user.uid, pinnedNow))
+      return
+    }
+    if (action === 'mute') {
+      await muteConversation(row.id, user.uid, !mutedNow)
+      offerUndo(mutedNow ? 'Chat unmuted' : 'Chat muted', () => muteConversation(row.id, user.uid, mutedNow))
+      return
+    }
+    if (action === 'archive') {
+      const next = boxNow === 'archived' ? 'inbox' : 'archived'
+      await setConversationBox(row.id, user.uid, next)
+      offerUndo(next === 'archived' ? 'Chat archived' : 'Chat unarchived', () => setConversationBox(row.id, user.uid, boxNow))
+      return
+    }
+    if (action === 'delete') {
+      await setConversationBox(row.id, user.uid, 'deleted')
+      offerUndo('Chat deleted', () => setConversationBox(row.id, user.uid, boxNow === 'deleted' ? 'inbox' : boxNow))
+    }
+  }
+
+  function openConversationRow(row) {
+    if (!row?.id) return
+    if (user?.uid) markConversationRead(row.id, user.uid).catch(() => {})
+    const uidValue = row.memberUids?.find((id) => id !== user?.uid)
+    if (row.kind !== 'group' && row.kind !== 'room') {
+      const person = row.members?.[uidValue] || {}
+      window.dispatchEvent(new CustomEvent('supermap:open-messages', {
+        detail: {
+          uid: uidValue,
+          displayName: person.displayName || '',
+          emoji: person.emoji || '◈',
+          handle: person.handle || '',
+        },
+      }))
+      return
+    }
+    openMessages?.()
   }
 
   async function removeBulletin(bulletin) {
@@ -559,8 +773,8 @@ export default function SocialView({ embedded = false } = {}) {
   }
 
   const nav = (
-    <nav className="sp-tabs" role="tablist" aria-label="Social sections">
-      {TABS.map((item) => (
+    <nav className="sp-tabs" role="tablist" aria-label="PPN sections">
+      {tabs.map((item) => (
         <button
           key={item.id}
           type="button"
@@ -584,35 +798,213 @@ export default function SocialView({ embedded = false } = {}) {
 
   const feedTab = (
     <div className="sp-tab-panel">
+      {realAccount ? (
+        <div className="sp-feed-compose">
+          <form className="sp-section sp-compose" onSubmit={postBulletin}>
+            <h3>Post to PPN</h3>
+            <label>
+              Subject (optional)
+              <input value={bTitle} maxLength={180} onChange={(event) => setBTitle(event.target.value)} />
+            </label>
+            <label>
+              Post
+              <textarea rows={3} value={bBody} maxLength={4000} required placeholder="Share something with the network. Mention pals with @handle." onChange={(event) => setBBody(event.target.value)} />
+            </label>
+            <label>
+              Mood (optional)
+              <input value={bMood} maxLength={120} onChange={(event) => setBMood(event.target.value)} />
+            </label>
+            {bError ? <p className="sp-error" role="alert">{bError}</p> : null}
+            <button type="submit" className="sp-btn sp-btn--primary" disabled={bBusy || !bBody.trim()}>
+              {bBusy ? 'Posting…' : 'Post'}
+            </button>
+          </form>
+
+          <details className="sp-section sp-compose sp-compose--more">
+            <summary>Make a poll</summary>
+            <form onSubmit={postPoll}>
+              <label>
+                Question
+                <input value={pollQuestion} maxLength={180} required placeholder="Ask the network" onChange={(event) => setPollQuestion(event.target.value)} />
+              </label>
+              {pollOptions.map((option, index) => (
+                <label key={index}>
+                  Option {index + 1}
+                  <input
+                    value={option}
+                    maxLength={80}
+                    required={index < 2}
+                    onChange={(event) => setPollOptions((current) => current.map((row, i) => (i === index ? event.target.value : row)))}
+                  />
+                </label>
+              ))}
+              <div className="sp-card-actions">
+                {pollOptions.length < 4 ? (
+                  <button type="button" className="sp-btn sp-btn--small" onClick={() => setPollOptions((current) => [...current, ''])}>
+                    Add option
+                  </button>
+                ) : null}
+                {pollOptions.length > 2 ? (
+                  <button type="button" className="sp-link-btn" onClick={() => setPollOptions((current) => current.slice(0, -1))}>
+                    Remove last option
+                  </button>
+                ) : null}
+              </div>
+              {pollError ? <p className="sp-error" role="alert">{pollError}</p> : null}
+              <button type="submit" className="sp-btn sp-btn--primary" disabled={pollBusy || !pollQuestion.trim() || pollOptions.slice(0, 2).some((row) => !row.trim())}>
+                {pollBusy ? 'Posting…' : 'Post poll'}
+              </button>
+            </form>
+          </details>
+
+          <details className="sp-section sp-compose sp-compose--more">
+            <summary>Make an event</summary>
+            <form onSubmit={postEvent}>
+              <label>
+                Event title
+                <input value={eventTitle} maxLength={120} required onChange={(event) => setEventTitle(event.target.value)} />
+              </label>
+              <label>
+                Place or link
+                <input value={eventPlace} maxLength={160} onChange={(event) => setEventPlace(event.target.value)} />
+              </label>
+              <label>
+                Starts
+                <input type="datetime-local" value={eventWhen} required onChange={(event) => setEventWhen(event.target.value)} />
+              </label>
+              <label>
+                Details
+                <textarea rows={2} value={eventAbout} maxLength={800} onChange={(event) => setEventAbout(event.target.value)} />
+              </label>
+              {eventError ? <p className="sp-error" role="alert">{eventError}</p> : null}
+              <button type="submit" className="sp-btn sp-btn--primary" disabled={eventBusy || !eventTitle.trim() || !eventWhen}>
+                {eventBusy ? 'Posting…' : 'Post event'}
+              </button>
+            </form>
+          </details>
+        </div>
+      ) : signedOut}
+
       <section className="sp-section">
         <div className="sp-section-head">
-          <h3>Latest bulletins</h3>
-          <button type="button" className="sp-btn sp-btn--small" onClick={() => openTab('bulletins')}>Open bulletins</button>
+          <h3>Latest posts</h3>
+          <span className="sp-count">{bulletins.length}</span>
         </div>
-        {bulletins.length ? (
-          <ul className="sp-feed-list">
-            {bulletins.slice(0, 5).map((bulletin) => (
-              <li key={bulletin.id} className="sp-feed-item">
-                <PersonButton
-                  person={{
-                    uid: bulletin.authorUid,
-                    displayName: bulletin.authorName,
-                    emoji: bulletin.authorEmoji,
-                    handle: bulletin.authorHandle,
-                    photoURL: bulletin.authorPhotoURL,
-                  }}
-                  onOpen={openPerson}
-                />
-                <div>
-                  {bulletin.title ? <strong>{bulletin.title}</strong> : null}
-                  <p>{String(bulletin.body || '').slice(0, 220)}</p>
-                  <time>{when(bulletin.createdAtMs)}</time>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : <p className="sp-note">No bulletins yet. Be the first to post one.</p>}
+        <div className="sp-list-column">
+          {bulletins.map((bulletin) => (
+            <BulletinCard
+              key={bulletin.id}
+              bulletin={bulletin}
+              viewer={user}
+              onOpenProfile={openPerson}
+              onDelete={removeBulletin}
+            />
+          ))}
+          {!bulletins.length ? <p className="sp-note">No posts yet. Be the first to post one.</p> : null}
+        </div>
       </section>
+
+      <section className="sp-section">
+        <div className="sp-section-head">
+          <h3>Polls</h3>
+          <span className="sp-count">{polls.length}</span>
+        </div>
+        {polls.length ? (
+          <ul className="sp-card-list">
+            {polls.map((poll) => {
+              const tally = pollTally(poll)
+              // eslint-disable-next-line react-hooks/purity
+              const ended = Number(poll.expiresAtMs) > 0 && Number(poll.expiresAtMs) < Date.now()
+              const mine = Boolean(user?.uid && poll.authorUid === user.uid)
+              const myVote = user?.uid && poll.votes ? poll.votes[user.uid] : undefined
+              return (
+                <li key={poll.id} className="sp-card sp-poll-card">
+                  <div className="sp-card-head">
+                    <PersonButton
+                      person={{
+                        uid: poll.authorUid,
+                        displayName: poll.authorName,
+                        emoji: poll.authorEmoji,
+                        handle: poll.authorHandle,
+                      }}
+                      onOpen={openPerson}
+                    />
+                    <time className="sp-time">{ended ? `Ended ${when(poll.expiresAtMs)}` : `Ends ${when(poll.expiresAtMs)}`}</time>
+                  </div>
+                  <h3 className="sp-card-title">{poll.question}</h3>
+                  <div className="sp-poll-options">
+                    {(poll.options || []).map((option, index) => {
+                      const count = tally.counts[index] || 0
+                      const percent = tally.total ? Math.round((count / tally.total) * 100) : 0
+                      const voted = Number(myVote) === index
+                      return (
+                        <button
+                          key={`${poll.id}-${index}`}
+                          type="button"
+                          className={`sp-poll-option${voted ? ' is-mine' : ''}`}
+                          disabled={ended}
+                          aria-pressed={voted}
+                          onClick={() => voteOnPoll(poll, index)}
+                        >
+                          <span className="sp-poll-bar" style={{ width: `${percent}%` }} aria-hidden="true" />
+                          <span className="sp-poll-label">{option}</span>
+                          <span className="sp-poll-count">{count} · {percent}%</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="sp-card-actions">
+                    <span className="sp-count">{tally.total} vote{tally.total === 1 ? '' : 's'}</span>
+                    {mine ? <button type="button" className="sp-link-btn" onClick={() => removePoll(poll)}>Delete poll</button> : null}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        ) : <p className="sp-note">No polls yet.</p>}
+      </section>
+
+      <section className="sp-section">
+        <div className="sp-section-head">
+          <h3>Events</h3>
+          <span className="sp-count">{events.length}</span>
+        </div>
+        {events.length ? (
+          <ul className="sp-card-list">
+            {events.map((eventRow) => {
+              const mine = Boolean(user?.uid && eventRow.authorUid === user.uid)
+              const going = Boolean(user?.uid && (eventRow.attendeeUids || []).includes(user.uid))
+              const attendees = eventRow.attendeeUids?.length || 0
+              return (
+                <li key={eventRow.id} className="sp-card sp-event-card">
+                  <div className="sp-card-head">
+                    <PersonButton
+                      person={{
+                        uid: eventRow.authorUid,
+                        displayName: eventRow.authorName,
+                        emoji: eventRow.authorEmoji,
+                      }}
+                      onOpen={openPerson}
+                    />
+                    <time className="sp-time">{eventDate(eventRow.startAtMs)}</time>
+                  </div>
+                  <h3 className="sp-card-title">{eventRow.title}</h3>
+                  {eventRow.place ? <p className="sp-note">{eventRow.place}</p> : null}
+                  {eventRow.description ? <p className="sp-prose">{eventRow.description}</p> : null}
+                  <div className="sp-card-actions">
+                    <button type="button" className={`sp-btn sp-btn--small${going ? ' is-on' : ''}`} aria-pressed={going} onClick={() => rsvp(eventRow, !going)}>
+                      {going ? 'Going' : 'RSVP'}
+                    </button>
+                    <span className="sp-count">{attendees} going</span>
+                    {mine ? <button type="button" className="sp-link-btn" onClick={() => removeEvent(eventRow)}>Delete event</button> : null}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        ) : <p className="sp-note">No events yet.</p>}
+      </section>
+
       <section className="sp-section">
         <div className="sp-section-head">
           <h3>Activity</h3>
@@ -638,44 +1030,6 @@ export default function SocialView({ embedded = false } = {}) {
           </ul>
         ) : <p className="sp-note">The activity feed is quiet right now.</p>}
       </section>
-    </div>
-  )
-
-  const bulletinsTab = (
-    <div className="sp-tab-panel">
-      {realAccount ? (
-        <form className="sp-section sp-compose" onSubmit={postBulletin}>
-          <h3>Post a bulletin</h3>
-          <label>
-            Subject (optional)
-            <input value={bTitle} maxLength={180} onChange={(event) => setBTitle(event.target.value)} />
-          </label>
-          <label>
-            Bulletin
-            <textarea rows={3} value={bBody} maxLength={4000} required onChange={(event) => setBBody(event.target.value)} />
-          </label>
-          <label>
-            Mood (optional)
-            <input value={bMood} maxLength={120} onChange={(event) => setBMood(event.target.value)} />
-          </label>
-          {bError ? <p className="sp-error" role="alert">{bError}</p> : null}
-          <button type="submit" className="sp-btn sp-btn--primary" disabled={bBusy || !bBody.trim()}>
-            {bBusy ? 'Posting…' : 'Post bulletin'}
-          </button>
-        </form>
-      ) : signedOut}
-      <div className="sp-list-column">
-        {bulletins.map((bulletin) => (
-          <BulletinCard
-            key={bulletin.id}
-            bulletin={bulletin}
-            viewer={user}
-            onOpenProfile={openPerson}
-            onDelete={removeBulletin}
-          />
-        ))}
-        {!bulletins.length ? <p className="sp-note">No bulletins yet.</p> : null}
-      </div>
     </div>
   )
 
@@ -986,6 +1340,129 @@ export default function SocialView({ embedded = false } = {}) {
     </div>
   )
 
+  const messagesTab = (
+    <div className="sp-tab-panel">
+      {!signedIn ? signedOut : (
+        <>
+          <nav className="sp-tabs sp-tabs--sub" role="tablist" aria-label="Message boxes">
+            {[
+              ['chats', 'Chats'],
+              ['requests', 'Requests'],
+              ['rooms', 'Rooms'],
+              ['archived', 'Archived'],
+            ].map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={messagesBox === id}
+                className={`sp-tab${messagesBox === id ? ' is-active' : ''}`}
+                onClick={() => setMessagesBox(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+          {(() => {
+            const uid = user.uid
+            const boxOf = (row) => row.box?.[uid] || 'inbox'
+            const rows = conversations.filter((row) => {
+              const box = boxOf(row)
+              const request = row.requests?.[uid] === true
+              if (messagesBox === 'archived') return box === 'archived'
+              if (messagesBox === 'requests') return box !== 'archived' && box !== 'deleted' && request
+              if (messagesBox === 'chats') return box !== 'archived' && box !== 'deleted' && !request
+              if (messagesBox === 'rooms') return box !== 'archived' && box !== 'deleted' && row.kind === 'room'
+              return false
+            })
+            const sorted = messagesBox === 'rooms' ? rows : [...rows].sort((a, b) => (
+              (Number(Boolean(b.pinned?.[uid])) - Number(Boolean(a.pinned?.[uid])))
+              || ((b.updatedAtMs || 0) - (a.updatedAtMs || 0))
+            ))
+            if (!sorted.length) {
+              return (
+                <p className="sp-note">
+                  {messagesBox === 'requests' ? 'No message requests.' : messagesBox === 'rooms' ? 'No public rooms.' : messagesBox === 'archived' ? 'No archived chats.' : 'No chats yet. Open a pal and press Message to start one.'}
+                </p>
+              )
+            }
+            return (
+              <ul className="sp-list sp-messages-list">
+                {sorted.map((row) => {
+                  const partnerUid = row.memberUids?.find((id) => id !== uid)
+                  const person = row.kind === 'group' || row.kind === 'room'
+                    ? { uid: row.id, displayName: row.name || 'Chat', emoji: row.emoji || '👥', handle: row.description || '' }
+                    : { ...(row.members?.[partnerUid] || {}), uid: partnerUid }
+                  const unread = Number(row.unread?.[uid]) || 0
+                  const muted = Boolean(row.muted?.[uid])
+                  const pinned = Boolean(row.pinned?.[uid])
+                  return (
+                    <li key={row.id} className="sp-row sp-message-row">
+                      <button type="button" className="sp-row-main" onClick={() => openConversationRow(row)}>
+                        <strong>
+                          {row.kind === 'group' || row.kind === 'room' ? (row.name || 'Chat') : personTitle(person || {})}
+                          {pinned ? <span className="sp-chip">Pinned</span> : null}
+                          {muted ? <span className="sp-chip">Muted</span> : null}
+                          {unread > 0 && !muted ? <span className="sp-chip">{unread} unread</span> : null}
+                        </strong>
+                        <span>{row.lastBody || (row.kind === 'room' ? 'Public room' : row.kind === 'group' ? 'Group chat' : 'Start the conversation')} · {when(row.updatedAtMs || row.createdAtMs)}</span>
+                      </button>
+                      {messagesBox === 'requests' ? (
+                        <div className="sp-card-actions">
+                          <button
+                            type="button"
+                            className="sp-btn sp-btn--small sp-btn--primary"
+                            onClick={async () => {
+                              const result = await acceptConversationRequest(row.id, uid)
+                              if (!result?.ok) showToast?.({ tone: 'danger', message: 'Could not accept the chat.' })
+                            }}
+                          >
+                            Accept
+                          </button>
+                          <button
+                            type="button"
+                            className="sp-btn sp-btn--small"
+                            onClick={async () => {
+                              const result = await declineConversationRequest(row.id, uid)
+                              if (!result?.ok) showToast?.({ tone: 'danger', message: 'Could not decline the chat.' })
+                            }}
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="sp-card-actions">
+                          <button type="button" className="sp-btn sp-btn--small" onClick={() => conversationAction(row, 'pin')}>
+                            {pinned ? 'Unpin' : 'Pin'}
+                          </button>
+                          <button type="button" className="sp-btn sp-btn--small" onClick={() => conversationAction(row, 'mute')}>
+                            {muted ? 'Unmute' : 'Mute'}
+                          </button>
+                          <button type="button" className="sp-btn sp-btn--small" onClick={() => conversationAction(row, 'archive')}>
+                            {messagesBox === 'archived' ? 'Unarchive' : 'Archive'}
+                          </button>
+                          <button type="button" className="sp-link-btn" onClick={() => conversationAction(row, 'delete')}>
+                            Delete
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )
+          })()}
+          {undo ? (
+            <div className="sp-undo" role="status" aria-live="polite">
+              <span>{undo.label}</span>
+              <button type="button" className="sp-btn sp-btn--small" onClick={runUndo}>Undo</button>
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
+  )
+
   const profileTab = (
     <div className="sp-tab-panel">
       {signedIn ? (
@@ -1014,12 +1491,12 @@ export default function SocialView({ embedded = false } = {}) {
     <div className={`sp-page ${embedded ? 'sp-page--embedded' : ''}`}>
       <header className="sp-page-head">
         <div>
-          <p className="sp-kicker">Good Palantir · Social</p>
-          <h1>Bulletin</h1>
+          <p className="sp-kicker">Good Palantir</p>
+          <h1>PPN</h1>
           <p className="sp-sub">
-            {signedIn
+            Palantir Pals Network · {signedIn
               ? (realAccount ? `Signed in as ${personTitle(myProfile)}` : 'Reading as a guest account')
-              : 'Profiles, bulletins, pals, groups and photo albums'}
+              : 'Profiles, posts, pals, groups, albums and messages'}
           </p>
         </div>
         {signedIn ? (
@@ -1031,7 +1508,7 @@ export default function SocialView({ embedded = false } = {}) {
       {nav}
       {notice ? <p className="sp-notice" role="status">{notice}</p> : null}
       {tab === 'feed' ? feedTab : null}
-      {tab === 'bulletins' ? bulletinsTab : null}
+      {tab === 'messages' ? messagesTab : null}
       {tab === 'groups' ? groupsTab : null}
       {tab === 'albums' ? albumsTab : null}
       {tab === 'pals' ? palsTab : null}

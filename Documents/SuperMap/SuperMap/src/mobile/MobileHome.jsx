@@ -9,6 +9,7 @@ import { subscribeHome, startHomePolling } from '../lib/homeStore'
 import { useSheetBack } from '../lib/sheetBack'
 import DataFreshness from '../components/DataFreshness'
 import XpIcon from '../components/xp/XpIcon'
+import WaitingLine from '../components/WaitingLine'
 
 // The threat summary stamps itself as an ISO date, the news feed in
 // milliseconds, so both shapes are read here.
@@ -68,12 +69,41 @@ export default function MobileHome() {
 
   return (
     <div className="mob-stack">
+      <section className="mob-card mob-card--social">
+        <div className="mob-card-head">
+          <p className="mob-card-kicker">Palantir Pals Network</p>
+        </div>
+        <h2 className="mob-card-title">Your people, one tap away</h2>
+        <p className="mob-card-text">Posts, polls, events, pals, groups, albums and messages in PPN. Mentions and unread chats wait in Alerts.</p>
+        <div className="mob-home-social-actions">
+          <button type="button" className="mob-action" onClick={() => navigate('/ppn')}>Open PPN</button>
+          <button type="button" className="mob-action" onClick={() => navigate('/alerts')}>Alerts</button>
+          <button type="button" className="mob-action" onClick={() => navigate('/profile')}>Profile</button>
+        </div>
+      </section>
+
+      <section className="mob-card mob-card--quick">
+        <p className="mob-card-kicker">Good Palantir</p>
+        <div className="mob-quick-grid">
+          {[
+            ['Maps', '/maps'],
+            ['News', '/news'],
+            ['Batman', '/batman/investigate'],
+            ['Crime', '/crime'],
+            ['Tools', '/tools'],
+            ['Settings', '/settings'],
+          ].map(([label, path]) => (
+            <button key={path} type="button" className="mob-quick-btn" onClick={() => navigate(path)}>{label}</button>
+          ))}
+        </div>
+      </section>
+
       <section className="mob-card">
         <div className="mob-card-head">
           <XpIcon name="system-properties" size={20} />
           <p className="mob-card-kicker">ThielBot's Threat Summary</p>
         </div>
-        <h2 className="mob-card-title">{threat?.threat_level || 'Waiting for the wire'}</h2>
+        <h2 className="mob-card-title">{threat?.threat_level || <WaitingLine />}</h2>
         {threat ? (
           <>
             <p className="mob-card-text">{threat.narrative || threat.summary || ''}</p>

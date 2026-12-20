@@ -695,12 +695,6 @@ struct GoodMapsRoot: View {
         .sheet(item: $selectedWebcam) { webcam in webcamSheet(webcam) }
         .sheet(item: $fullWebcam) { webcam in webcamViewer(webcam) }
         .sheet(item: $selectedFeature) { feature in featureSheet(feature) }
-        .sheet(item: $selectedAircraft, onDismiss: { store.send(["type": "aircraftClear"]) }) { aircraft in
-            GoodAircraftSheet(store: store, aircraft: aircraft, onClose: {
-                selectedAircraft = nil
-                store.send(["type": "aircraftClear"])
-            })
-        }
         .sheet(item: $selectedHazard) { hazard in
             hazardSheet(hazard)
         }
@@ -730,6 +724,7 @@ struct GoodMapsRoot: View {
             webcamMap
         } else {
         MapReader { proxy in
+            ZStack {
             Map(position: $position) {
                 if mode == .community {
                     ForEach(data.pins) { pin in
@@ -919,6 +914,22 @@ struct GoodMapsRoot: View {
             .onTapGesture { point in
                 guard drawing, let coordinate = proxy.convert(point, from: .local) else { return }
                 drawPoints.append(coordinate)
+            }
+            if let aircraft = selectedAircraft {
+                GoodMapAircraftOverlay(
+                    store: store,
+                    aircraft: aircraft,
+                    planePoint: proxy.convert(
+                        CLLocationCoordinate2D(latitude: aircraft.lat, longitude: aircraft.lon),
+                        to: .local
+                    ),
+                    onClose: {
+                        selectedAircraft = nil
+                        store.send(["type": "aircraftClear"])
+                    }
+                )
+                .transition(.opacity)
+            }
             }
         }
         }
@@ -1878,7 +1889,66 @@ private struct AircraftMark: View {
     }
 }
 
-private struct GoodAircraftSheet: View {
+/// The aircraft details card that floats over the map. It scrolls on its own,
+/// can be dragged anywhere inside the map (clamped there) and is tied to the
+/// plane by a line, so the map keeps its pan and zoom while it is open.
+private struct GoodMapAircraftOverlay: View {
+    @ObservedObject var store: GoodMapsStore
+    let aircraft: GoodMapAircraft
+    let planePoint: CGPoint?
+    let onClose: () -> Void
+    @State private var offset: CGSize = .zero
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let plane = planePoint ?? CGPoint(x: size.width / 2, y: size.height / 2)
+            let cardW = min(330, max(240, size.width - 20))
+            let cardH = min(380, max(200, size.height - 20))
+            let xRange = (cardW / 2 + 8)...max(cardW / 2 + 8, size.width - cardW / 2 - 8)
+            let yRange = (cardH / 2 + 8)...max(cardH / 2 + 8, size.height - cardH / 2 - 8)
+            let baseX = min(max(plane.x + cardW / 2 + 18, xRange.lowerBound), xRange.upperBound)
+            let baseY = min(max(plane.y, yRange.lowerBound), yRange.upperBound)
+            let center = CGPoint(
+                x: min(max(baseX + offset.width, xRange.lowerBound), xRange.upperBound),
+                y: min(max(baseY + offset.height, yRange.lowerBound), yRange.upperBound)
+            )
+            let rect = CGRect(x: center.x - cardW / 2, y: center.y - cardH / 2, width: cardW, height: cardH)
+            let insideX = plane.x >= rect.minX && plane.x <= rect.maxX
+            let insideY = plane.y >= rect.minY && plane.y <= rect.maxY
+            // The plane sits under the card: tie the string to its top edge;
+            // otherwise tie it to the nearest point on the card's border.
+            let anchor = (insideX && insideY)
+                ? CGPoint(x: center.x, y: rect.minY)
+                : CGPoint(
+                    x: min(max(plane.x, rect.minX), rect.maxX),
+                    y: min(max(plane.y, rect.minY), rect.maxY)
+                )
+            Path { path in
+                path.move(to: plane)
+                path.addLine(to: anchor)
+            }
+            .stroke(GoodStyle.blue.opacity(0.9), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [5, 4]))
+            .allowsHitTesting(false)
+            Circle()
+                .fill(GoodStyle.blue)
+                .frame(width: 7, height: 7)
+                .position(plane)
+                .allowsHitTesting(false)
+            GoodAircraftCard(store: store, aircraft: aircraft, onClose: onClose)
+                .frame(width: cardW, height: cardH)
+                .position(center)
+                .gesture(
+                    DragGesture()
+                        .onChanged { value in offset = value.translation }
+                        .onEnded { value in offset = value.translation }
+                )
+        }
+        .allowsHitTesting(true)
+    }
+}
+
+private struct GoodAircraftCard: View {
     @ObservedObject var store: GoodMapsStore
     let aircraft: GoodMapAircraft
     let onClose: () -> Void
@@ -1886,9 +1956,7 @@ private struct GoodAircraftSheet: View {
     private var data: GoodMapsData { store.data }
 
     var body: some View {
-        ZStack {
-            GoodStyle.bg.ignoresSafeArea()
-            ScrollView {
+        ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top, spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -1953,13 +2021,17 @@ private struct GoodAircraftSheet: View {
                         }
                     }
                 }
-                .padding(18)
-                .padding(.bottom, 24)
-            }
+                .padding(14)
+                .padding(.bottom, 18)
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-        .preferredColorScheme(GoodLayoutPrefs.shared.theme == "light" ? .light : .dark)
+        .background(.ultraThinMaterial)
+        .background(GoodStyle.card.opacity(0.94))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(GoodStyle.line, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.28), radius: 16, y: 6)
     }
 
     @ViewBuilder

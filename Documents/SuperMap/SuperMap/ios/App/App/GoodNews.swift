@@ -227,9 +227,15 @@ struct GoodNewsRoot: View {
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(red: 0.6, green: 0.0, blue: 0.0))
-                Text("Last Updated: \(data.updatedMs.map { goodCalendarText($0) } ?? "waiting for the wire")")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.black.opacity(0.75))
+                if let updated = data.updatedMs {
+                    Text("Last Updated: \(goodCalendarText(updated))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.black.opacity(0.75))
+                } else {
+                    GoodWaitingText()
+                        .font(.system(size: 11))
+                        .foregroundStyle(.black.opacity(0.75))
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(categories, id: \.key) { row in

@@ -13,6 +13,10 @@ import { useSuperMapAccount } from '../features/accounts/SuperMapAccounts'
 import { getAccountsFirebase } from '../features/accounts/firebaseClient'
 import { answerRequest, palsOf, privacyOf, removePal, subscribePals, subscribeRequests } from '../features/accounts/pals'
 import { isNativeApp } from '../lib/nativePlatform'
+import { getAppCheckStatus } from '../lib/appCheck'
+import { formatBytes, ownerAccount, setManualPause, subscribeStorageBudget } from '../lib/storageBudget'
+import { vaultPasscodeMatches } from '../features/accounts/vaultLock'
+import { backupVault, readVaultBackupAt, restoreVault } from '../lib/vaultBackup'
 
 const GoodPhone = registerPlugin('GoodPhone')
 
@@ -65,6 +69,45 @@ function plainLock(lock) {
   return { digits, hash }
 }
 
+
+function plainStorage(budget, user) {
+  const usage = budget?.usage || {}
+  const config = budget?.config || {}
+  const audit = budget?.audit || null
+  const appCheck = getAppCheckStatus()
+  const reset = budget?.resetAt ? new Date(budget.resetAt) : null
+  const resetText = reset
+    ? reset.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+    : ''
+  const auditText = audit && Number(audit.checkedAtMs) > 0
+    ? `${formatBytes(audit.bytesStored || 0)} stored · ${Number(audit.objectCount || 0)} files · ${Number(audit.authUsers || 0)} accounts · ${Number(audit.firestoreDocs || 0)} docs · ${new Date(Number(audit.checkedAtMs)).toLocaleString()}${audit.pause ? ' · paused' : ''}`
+    : 'No audit yet. It runs weekly.'
+  const appCheckText = appCheck.ready
+    ? `${appCheck.provider === 'app_attest' ? 'App Attest' : 'reCAPTCHA v3'} · ${appCheck.mode}`
+    : `Off${appCheck.error ? ` · ${appCheck.error}` : ''}`
+  return {
+    uploads: Number(usage.uploads || 0),
+    monthLimit: Number(config.monthLimit || 0),
+    dayUploads: Number(usage.dayUploads || 0),
+    dayLimit: Number(config.dayLimit || 0),
+    storedText: formatBytes(usage.storedBytes || 0),
+    storedLimitText: formatBytes(config.storedBytesLimit || 0),
+    storedPercent: Number(config.storedBytesLimit)
+      ? Math.min(100, Math.round((Number(usage.storedBytes || 0) / Number(config.storedBytesLimit)) * 100))
+      : 0,
+    resetText,
+    canUpload: budget?.canUpload !== false,
+    paused: Boolean(budget?.paused),
+    owner: ownerAccount(user),
+    manualPause: Boolean(config.manualPause),
+    auditPause: Boolean(config.auditPause),
+    ownerOverride: Boolean(budget?.ownerOverride),
+    message: String(budget?.message || ''),
+    auditText,
+    appCheckText,
+  }
+}
+
 export default function MobileAccountNative() {
   const navigate = useNavigate()
   const navigateRef = useRef(navigate)
@@ -77,13 +120,19 @@ export default function MobileAccountNative() {
     setNativeSettingsOpen, clearPendingMessages,
     signInEmail, signUpEmail, signInGoogle, signInAnonymous,
     signOutUser, deleteAccount, updateAccount,
-    createPinList, createVaultFolder, updateSavedItem, deleteSavedItem, beginAddPlace,
+    createPinList, createVaultFolder, updateSavedItem, deleteSavedItem, createSavedItem, beginAddPlace,
   } = account
 
   const live = useRef({ user: null, authReady: false, vault: [], unread: 0, requests: [], pals: [], requestProfiles: [], palProfiles: [] })
   const [requests, setRequests] = useState([])
   const [requestProfiles, setRequestProfiles] = useState([])
   const [palProfiles, setPalProfiles] = useState([])
+  const [storageBudget, setStorageBudget] = useState(null)
+  const [backupAt, setBackupAt] = useState(0)
+  const createSavedItemRef = useRef(null)
+  const deleteSavedItemRef = useRef(null)
+  createSavedItemRef.current = createSavedItem
+  deleteSavedItemRef.current = deleteSavedItem
   const presented = useRef(false)
 
   const palIds = useMemo(() => (user ? palsOf(user) : []), [user])
@@ -117,7 +166,19 @@ export default function MobileAccountNative() {
     return subscribePals(palKey.split(','), setPalProfiles)
   }, [palKey])
 
-  live.current = { user, authReady, vault, unread, requests, pals: palProfiles, requestProfiles }
+  useEffect(() => {
+    if (!isNativeApp() || !user) return undefined
+    return subscribeStorageBudget(user, setStorageBudget)
+  }, [user])
+
+  useEffect(() => {
+    if (!isNativeApp() || !user?.uid) return undefined
+    let alive = true
+    readVaultBackupAt(user.uid).then((ms) => { if (alive) setBackupAt(ms) }).catch(() => {})
+    return () => { alive = false }
+  }, [user?.uid])
+
+  live.current = { user, authReady, vault, unread, requests, pals: palProfiles, requestProfiles, storageBudget, backupAt }
 
   const snapshot = useCallback(() => {
     const current = live.current
@@ -145,6 +206,8 @@ export default function MobileAccountNative() {
       vault: plainVault(current.vault),
       vaultLock: plainLock(current.user?.vaultLock),
       unread: Number(current.unread || 0),
+      storage: plainStorage(current.storageBudget, current.user),
+      vaultBackupAtMs: Number(current.backupAt || 0),
     }
   }, [])
 
@@ -167,7 +230,10 @@ export default function MobileAccountNative() {
     const close = () => {
       if (!alive) return
       GoodPhone.dismissSettings().catch(() => {})
-      navigateRef.current('/dashboard')
+      // Back to the tab or screen Settings was opened from, never always Home.
+      // A cold open has no history to return to, so the dashboard is the fallback.
+      if (window.history.length > 1) navigateRef.current(-1)
+      else navigateRef.current('/dashboard')
       setNativeSettingsOpen(false)
       // Closing Settings without signing in abandons the Messages request, so
       // a later sign-in elsewhere does not open the Messenger by surprise.
@@ -293,6 +359,67 @@ export default function MobileAccountNative() {
         await removePal(user?.uid, String(event.uid || ''))
         return
       }
+      if (type === 'vaultBackup') {
+        const currentUser = live.current.user
+        if (!currentUser?.vaultLock) {
+          GoodPhone.settingsResult({ ok: false, error: 'Set a vault passcode in Settings first.', message: '' }).catch(() => {})
+          return
+        }
+        const passcode = String(event.passcode || '')
+        const matched = await vaultPasscodeMatches(passcode, currentUser.vaultLock, currentUser.uid)
+        if (!matched) {
+          GoodPhone.settingsResult({ ok: false, error: 'That passcode did not match.', message: '' }).catch(() => {})
+          return
+        }
+        const result = await backupVault({ user: currentUser, passcode, items: live.current.vault || [] })
+        if (result?.ok) {
+          setBackupAt(result.atMs)
+          GoodPhone.settingsResult({ ok: true, error: '', message: 'Encrypted vault backup saved' }).catch(() => {})
+        } else {
+          GoodPhone.settingsResult({ ok: false, error: result?.error || 'Could not back up the vault.', message: '' }).catch(() => {})
+        }
+        return
+      }
+      if (type === 'vaultRestore') {
+        const currentUser = live.current.user
+        if (!currentUser?.vaultLock) {
+          GoodPhone.settingsResult({ ok: false, error: 'Set a vault passcode in Settings first.', message: '' }).catch(() => {})
+          return
+        }
+        const passcode = String(event.passcode || '')
+        const result = await restoreVault({ user: currentUser, passcode })
+        if (!result?.ok) {
+          GoodPhone.settingsResult({ ok: false, error: result?.error || 'Could not restore the vault.', message: '' }).catch(() => {})
+          return
+        }
+        const currentVault = live.current.vault || []
+        if (!window.confirm(`Replace ${currentVault.length} vault item${currentVault.length === 1 ? '' : 's'} with ${result.items.length} from the backup?`)) return
+        for (const item of currentVault) await deleteSavedItemRef.current?.(item.id).catch(() => {})
+        for (const item of result.items) {
+          await createSavedItemRef.current?.({
+            type: item.type || 'place',
+            title: item.title || 'Restored item',
+            summary: item.summary || '',
+            tags: Array.isArray(item.tags) ? item.tags : [],
+            payload: item.payload && typeof item.payload === 'object' ? item.payload : {},
+            ...(item.location ? { location: item.location } : {}),
+          }).catch(() => {})
+        }
+        GoodPhone.settingsResult({ ok: true, error: '', message: `Restored ${result.items.length} vault item${result.items.length === 1 ? '' : 's'}` }).catch(() => {})
+        return
+      }
+      if (type === 'storagePause') {
+        const next = Boolean(event.paused)
+        const result = await setManualPause(user, next)
+        if (alive) {
+          GoodPhone.settingsResult({
+            ok: Boolean(result?.ok),
+            error: result?.error || '',
+            message: result?.ok ? (next ? 'Uploads paused for everyone' : 'Uploads resumed') : '',
+          }).catch(() => {})
+        }
+        return
+      }
       if (type === 'syncCustomization') {
         if (event.layout && typeof event.layout === 'object') {
           await updateAccount({ customization: event.layout })
@@ -328,7 +455,7 @@ export default function MobileAccountNative() {
     authReady, user?.uid, user?.displayName, user?.emoji, user?.bio, user?.bulletinTagline,
     user?.presence, user?.discoverable, user?.visibility, user?.searchable, user?.showPals,
     user?.vaultLock?.hash, unread, vault.length, vault.map((row) => `${row.id}:${row.pinned ? 1 : 0}:${(row.tags || []).join(',')}`).join('|'),
-    palKey, requestKey,
+    palKey, requestKey, storageBudget ? JSON.stringify(plainStorage(storageBudget, user)) : '', backupAt,
   ])
   useEffect(() => {
     if (!isNativeApp() || !presented.current) return

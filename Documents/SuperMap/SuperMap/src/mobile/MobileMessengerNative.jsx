@@ -34,6 +34,7 @@ import { personHandle } from '../features/accounts/accountIdentity'
 import { palsOf } from '../features/accounts/pals'
 import { useSuperMapAccount } from '../features/accounts/SuperMapAccounts'
 import { isNativeApp } from '../lib/nativePlatform'
+import { subscribeStorageBudget } from '../lib/storageBudget'
 
 const GoodPhone = registerPlugin('GoodPhone')
 
@@ -172,8 +173,18 @@ export default function MobileMessengerNative() {
   const openDraftRef = useRef(null)
   const openProfileRef = useRef(null)
   const userRef = useRef(user)
+  const budgetRef = useRef(null)
+  const pushRef = useRef(null)
   draftRef.current = messageDraft || null
   userRef.current = user
+
+  useEffect(() => {
+    if (!user) { budgetRef.current = null; return undefined }
+    return subscribeStorageBudget(user, (snapshot) => {
+      budgetRef.current = snapshot
+      pushRef.current?.()
+    })
+  }, [user])
 
   useEffect(() => {
     const meUser = userRef.current
@@ -272,6 +283,14 @@ export default function MobileMessengerNative() {
         error: state.error,
         searching: state.searching,
         typing: state.typing,
+        budget: budgetRef.current
+          ? {
+            canUpload: Boolean(budgetRef.current.canUpload),
+            paused: Boolean(budgetRef.current.paused),
+            ownerOverride: Boolean(budgetRef.current.ownerOverride),
+            message: String(budgetRef.current.message || ''),
+          }
+          : null,
       }
     }
 
@@ -285,6 +304,7 @@ export default function MobileMessengerNative() {
         GoodPhone.updateMessenger({ data }).catch(() => {})
       }
     }
+    pushRef.current = push
 
     function remember(row) {
       const otherUid = (row.memberUids || []).find((id) => id !== uid)
@@ -632,6 +652,7 @@ export default function MobileMessengerNative() {
       stopRooms?.()
       stopMessages?.()
       stopTyping?.()
+      pushRef.current = null
       GoodPhone.dismissMessenger().catch(() => {})
     }
   }, [uid, closeMessages, openPublicProfile])

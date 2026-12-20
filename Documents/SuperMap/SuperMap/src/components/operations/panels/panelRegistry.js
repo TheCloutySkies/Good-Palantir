@@ -20,7 +20,7 @@ export const PANEL_PREVIEWS = [
   { id: 'hazards', title: 'Earthquakes', icon: 'laptop', size: { w: 420, h: 300 }, component: HazardsPreview, pageLabel: 'Live map', pageView: 'community-map' },
   { id: 'orbital', title: 'NASA EONET', icon: 'pinball', size: { w: 420, h: 300 }, component: OrbitalPreview, pageLabel: 'Batman Mode', pageView: 'batman-overview' },
   { id: 'batman', title: 'Case files', icon: 'folder-closed-alt', size: { w: 420, h: 300 }, component: BatmanPreview, pageLabel: 'Cases', pageView: 'batman-cases' },
-  { id: 'bulletin', title: 'Bulletin board', icon: 'file', size: { w: 420, h: 300 }, component: BulletinPreview, pageLabel: 'The Bulletin', pageView: 'bulletin' },
+  { id: 'bulletin', title: 'PPN', icon: 'file', size: { w: 420, h: 300 }, component: BulletinPreview, pageLabel: 'PPN', pageView: 'ppn' },
   { id: 'crime', title: 'Crime Data', icon: 'user-support', size: { w: 420, h: 260 }, component: CrimePreview, pageLabel: 'Crime Data', pageView: 'crime' },
 ]
 

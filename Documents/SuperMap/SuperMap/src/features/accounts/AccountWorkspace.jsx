@@ -25,6 +25,11 @@ import {
 import ModerationPanel from './ModerationPanel'
 import { answerRequest, palsOf, privacyOf, removePal, subscribePals, subscribeRequests } from './pals'
 import { raiseError } from '../../lib/xpErrors'
+import ProfileEditor from '../social/ProfileEditor'
+import { plainProfile, setProfilePhoto, subscribeProfile, updateSocialProfile } from '../social/socialApi'
+import { backupIdentity, restoreIdentity } from '../social/e2eeClient'
+import PushSettings from './PushSettings'
+import { backupVault, readVaultBackupAt, restoreVault } from '../../lib/vaultBackup'
 
 function PresenceDot({ presence }) {
   const label = presenceLabel(presence)
@@ -108,6 +113,49 @@ export default function AccountWorkspace() {
   )
 }
 
+/** The shared social profile editor, wired to this account. */
+function SocialProfileEditorForm({ showToast }) {
+  const { user, updateAccount } = useSuperMapAccount()
+  const [profile, setProfile] = useState(() => plainProfile(user || {}, user?.uid || ''))
+  const [palRows, setPalRows] = useState([])
+  const palKey = (profile?.pals || []).join(',')
+
+  useEffect(() => {
+    if (!user?.uid) return undefined
+    return subscribeProfile(user.uid, setProfile)
+  }, [user?.uid])
+
+  useEffect(() => {
+    if (!user?.uid) return undefined
+    return subscribePals(palKey ? palKey.split(',') : [], (rows) => setPalRows(rows.filter((row) => row?.uid)))
+  }, [user?.uid, palKey])
+
+  async function save(patch) {
+    if (!user?.uid) return { ok: false, error: 'Sign in first.' }
+    const result = await updateSocialProfile(user, patch)
+    if (result?.ok && (patch.displayName !== user.displayName || patch.emoji !== user.emoji)) {
+      await updateAccount?.({ displayName: patch.displayName, emoji: patch.emoji })
+    }
+    return result
+  }
+
+  async function uploadPhoto(file) {
+    if (!user?.uid) return { ok: false, error: 'Sign in first.' }
+    return setProfilePhoto(user, file)
+  }
+
+  return (
+    <ProfileEditor
+      profile={profile}
+      palsRows={palRows}
+      viewer={user}
+      showToast={showToast}
+      onSave={save}
+      onUploadPhoto={uploadPhoto}
+    />
+  )
+}
+
 function splitTags(value) {
   return [...new Set(String(value || '').split(',').map((tag) => tag.trim()).filter(Boolean))].slice(0, 12)
 }
@@ -181,7 +229,10 @@ function VaultPanel() {
 }
 
 function VaultLibrary({ onLock }) {
-  const { vault, updateSavedItem, deleteSavedItem, beginAddPlace, createPinList, createVaultFolder, showToast } = useSuperMapAccount()
+  const { user, vault, updateSavedItem, deleteSavedItem, createSavedItem, beginAddPlace, createPinList, createVaultFolder, showToast } = useSuperMapAccount()
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [restoreBusy, setRestoreBusy] = useState(false)
+  const [backupAt, setBackupAt] = useState(0)
   const [folderFilter, setFolderFilter] = useState('all')
   const [tagFilter, setTagFilter] = useState('')
   const [query, setQuery] = useState('')
@@ -190,6 +241,69 @@ function VaultLibrary({ onLock }) {
   const [draftFolder, setDraftFolder] = useState('')
   const [draftIcon, setDraftIcon] = useState('📋')
   const [viewingList, setViewingList] = useState('')
+
+  useEffect(() => {
+    if (!user?.uid) return undefined
+    let stop = false
+    readVaultBackupAt(user.uid).then((ms) => { if (!stop) setBackupAt(ms) }).catch(() => {})
+    return () => { stop = true }
+  }, [user?.uid])
+
+  async function askVaultPasscode(action) {
+    if (!user?.vaultLock) {
+      showToast({ tone: 'info', message: 'Set a vault passcode in Settings first' })
+      return
+    }
+    const passcode = window.prompt(`Enter your vault passcode to ${action} the encrypted backup`)
+    if (!passcode) return
+    const ok = await vaultPasscodeMatches(passcode, user.vaultLock, user.uid)
+    if (!ok) {
+      showToast({ tone: 'danger', message: 'That passcode did not match' })
+      return
+    }
+    return passcode
+  }
+
+  async function makeBackup() {
+    if (backupBusy) return
+    const passcode = await askVaultPasscode('encrypt')
+    if (!passcode) return
+    setBackupBusy(true)
+    const result = await backupVault({ user, passcode, items: vault })
+    setBackupBusy(false)
+    if (!result.ok) {
+      showToast({ tone: 'danger', message: result.error || 'Could not back up the vault' })
+      return
+    }
+    setBackupAt(result.atMs)
+    showToast({ tone: 'success', message: 'Encrypted vault backup saved' })
+  }
+
+  async function restoreBackup() {
+    if (restoreBusy) return
+    const passcode = await askVaultPasscode('decrypt')
+    if (!passcode) return
+    const result = await restoreVault({ user, passcode })
+    if (!result.ok) {
+      showToast({ tone: 'danger', message: result.error || 'Could not restore the vault' })
+      return
+    }
+    if (!window.confirm(`Replace ${vault.length} vault item${vault.length === 1 ? '' : 's'} with ${result.items.length} from the backup?`)) return
+    setRestoreBusy(true)
+    for (const item of vault) await deleteSavedItem(item.id).catch(() => {})
+    for (const item of result.items) {
+      await createSavedItem({
+        type: item.type || 'place',
+        title: item.title || 'Restored item',
+        summary: item.summary || '',
+        tags: Array.isArray(item.tags) ? item.tags : [],
+        payload: item.payload && typeof item.payload === 'object' ? item.payload : {},
+        ...(item.location ? { location: item.location } : {}),
+      }).catch(() => {})
+    }
+    setRestoreBusy(false)
+    showToast({ tone: 'success', message: `Restored ${result.items.length} vault item${result.items.length === 1 ? '' : 's'}` })
+  }
 
   const folders = vault.filter((item) => item.payload?.kind === 'vault-folder')
   const lists = vault.filter((item) => item.payload?.kind === 'pin-list')
@@ -258,8 +372,13 @@ function VaultLibrary({ onLock }) {
           <button type="button" className="sm-primary-btn" onClick={beginAddPlace}>Add a place</button>
           <button type="button" className="sm-ghost-btn" onClick={() => { setMaking(making === 'list' ? '' : 'list'); setDraftIcon('📋') }}>New list</button>
           <button type="button" className="sm-ghost-btn" onClick={() => { setMaking(making === 'folder' ? '' : 'folder'); setDraftIcon('📁') }}>New folder</button>
+          <button type="button" className="sm-ghost-btn" disabled={backupBusy} onClick={makeBackup}>{backupBusy ? 'Backing up…' : 'Backup now'}</button>
+          <button type="button" className="sm-ghost-btn" disabled={restoreBusy} onClick={restoreBackup}>{restoreBusy ? 'Restoring…' : 'Restore'}</button>
           {onLock ? <button type="button" className="sm-ghost-btn" onClick={onLock}>Lock vault</button> : null}
         </div>
+        <p className="sm-local-note">
+          {backupAt ? `Last encrypted backup: ${new Date(backupAt).toLocaleString()}. One 256 KB encrypted file in Storage, secured by your vault passcode.` : 'Encrypted vault backup has not been created yet. It uses one overwrite-only file in Storage, secured by your vault passcode.'}
+        </p>
         {making ? (
           <form className="sm-form sm-vault-create" onSubmit={makeRecord}>
             <label>
@@ -428,6 +547,7 @@ function ProfilePanel() {
   const [thought, setThought] = useState('')
   const [posting, setPosting] = useState(false)
   useEffect(() => subscribeProfilePosts(user?.uid, setPosts), [user?.uid])
+  useEffect(() => () => { setThought('') }, [])
   const thoughts = posts.filter((post) => post.type === 'thought' && post.parentId)
   const visible = posts.filter((post) => !post.parentId)
 
@@ -453,17 +573,9 @@ function ProfilePanel() {
 
   return (
     <section className="sm-vault sm-profile-panel">
-      <div className="sm-profile-card">
-        <div className="sm-profile-cover" aria-hidden="true" />
-        <div className="sm-profile-head">
-          <span className="sm-profile-avatar" aria-hidden="true">{user?.emoji || '◈'}</span>
-          <div className="sm-profile-copy">
-            <h2><PresenceDot presence={user?.presence} />{personTitle(user)}</h2>
-            <p className="sm-local-note">{personHandle(user)}</p>
-            {user?.bulletinTagline ? <p className="sm-public-tagline">{user.bulletinTagline}</p> : null}
-            {user?.bio ? <p className="sm-bio">{user.bio}</p> : null}
-          </div>
-        </div>
+      <div className="sm-card sm-profile-editor-card">
+        <h3>Profile</h3>
+        <SocialProfileEditorForm showToast={showToast} />
       </div>
       <form className="sm-form sm-thought-form" onSubmit={postThought}>
         <label>
@@ -505,12 +617,69 @@ function ProfilePanel() {
   )
 }
 
+/** Encrypted chat identity: back it up with the vault passcode, restore on a new phone. */
+function E2eeKeyPanel() {
+  const { user, showToast } = useSuperMapAccount()
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState('')
+  const [status, setStatus] = useState('')
+
+  async function run(action) {
+    if (!user?.uid || busy) return
+    if (!code.trim()) {
+      setStatus('Enter the vault passcode first.')
+      return
+    }
+    setBusy(action)
+    setStatus('')
+    const result = action === 'backup'
+      ? await backupIdentity(user, code)
+      : await restoreIdentity(user, code)
+    setBusy('')
+    if (result?.ok) {
+      const message = action === 'backup' ? 'Encryption key backed up' : 'Encryption key restored'
+      setStatus(message)
+      showToast?.({ tone: 'success', message })
+    } else {
+      const message = result?.error || 'Could not use the key backup'
+      setStatus(message)
+      showToast?.({ tone: 'danger', message })
+    }
+  }
+
+  return (
+    <div className="sm-e2ee-panel">
+      <p className="sm-local-note">
+        Direct messages and private groups are encrypted on this device. Back the key up
+        with the vault passcode so a new phone can read older messages.
+      </p>
+      <label>
+        Vault passcode
+        <input
+          type="password"
+          autoComplete="off"
+          value={code}
+          onChange={(event) => setCode(event.target.value)}
+          placeholder="Passcode"
+        />
+      </label>
+      <div className="sm-e2ee-actions">
+        <button type="button" className="sm-primary-btn" disabled={Boolean(busy) || !code.trim()} onClick={() => run('backup')}>
+          {busy === 'backup' ? 'Encrypting…' : 'Back up key'}
+        </button>
+        <button type="button" className="sm-ghost-btn" disabled={Boolean(busy) || !code.trim()} onClick={() => run('restore')}>
+          {busy === 'restore' ? 'Restoring…' : 'Restore key'}
+        </button>
+      </div>
+      {status ? <p className="sm-local-note" role="status">{status}</p> : null}
+    </div>
+  )
+}
+
 function SettingsPanel() {
-  const { user, updateAccount, deleteAccount } = useSuperMapAccount()
+  const { user, updateAccount, deleteAccount, showToast } = useSuperMapAccount()
   const [name, setName] = useState(user?.displayName || '')
-  const [emoji, setEmoji] = useState(user?.emoji || '◈')
   const [bio, setBio] = useState(user?.bio || '')
-  const [tagline, setTagline] = useState(user?.bulletinTagline || '')
   const [presence, setPresence] = useState(presenceValue(user?.presence))
   const [discoverable, setDiscoverable] = useState(user?.discoverable !== false)
   const [modes, setModes] = useState(getModeVisibility)
@@ -521,7 +690,7 @@ function SettingsPanel() {
   async function onSave(event) {
     event.preventDefault()
     setError('')
-    const result = await updateAccount({ displayName: name, emoji, discoverable, bio, presence, bulletinTagline: tagline })
+    const result = await updateAccount({ displayName: name, discoverable, bio, presence })
     setSaved(result.ok ? 'Saved' : '')
     if (!result.ok) {
       setError(result.error || 'Could not save')
@@ -544,19 +713,6 @@ function SettingsPanel() {
           <form className="sm-form" onSubmit={onSave}>
         <label>Display name<input value={name} onChange={(event) => setName(event.target.value)} maxLength={60} required /></label>
         <label>Bio<textarea value={bio} onChange={(event) => setBio(event.target.value)} maxLength={280} rows={3} placeholder="A short bio other people can see" /></label>
-        <fieldset className="sm-bulletin-settings">
-          <legend>Bulletin profile</legend>
-          <label>
-            Tagline
-            <input value={tagline} onChange={(event) => setTagline(event.target.value)} maxLength={80} placeholder="A title under your name on the board" />
-          </label>
-          <p className="sm-local-note">Shows under your name on The Bulletin Board, like a custom title on an old forum.</p>
-          <div className="sm-bulletin-preview" aria-hidden="true">
-            <span>{emoji || '◈'}</span>
-            <strong>{name.trim() || personTitle(user)}</strong>
-            {tagline.trim() ? <em>{tagline.trim()}</em> : null}
-          </div>
-        </fieldset>
         <label>
           Status
           <select value={presence} onChange={(event) => setPresence(event.target.value)}>
@@ -567,10 +723,6 @@ function SettingsPanel() {
             <option value="offline">Offline</option>
           </select>
         </label>
-        <div>
-          <span>Profile emoji</span>
-          <SystemEmojiButton label="Profile emoji" value={emoji} onPick={setEmoji} />
-        </div>
         <label className="sm-check">
           <input type="checkbox" checked={discoverable} onChange={(event) => setDiscoverable(event.target.checked)} />
           Let other people find me and send messages
@@ -580,6 +732,27 @@ function SettingsPanel() {
         {saved ? <p className="sm-local-note">{saved}</p> : null}
         <button type="submit" className="sm-primary-btn">Save profile</button>
       </form>
+        </div>
+      </details>
+
+      <details className="sm-settings-group">
+        <summary>Social profile editor</summary>
+        <div className="sm-settings-body">
+          <SocialProfileEditorForm showToast={showToast} />
+        </div>
+      </details>
+
+      <details className="sm-settings-group">
+        <summary>Message encryption</summary>
+        <div className="sm-settings-body">
+          <E2eeKeyPanel />
+        </div>
+      </details>
+
+      <details className="sm-settings-group">
+        <summary>Notifications</summary>
+        <div className="sm-settings-body">
+          <PushSettings />
         </div>
       </details>
 

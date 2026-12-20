@@ -447,7 +447,7 @@ export default function HomeScreen({
                 <p className="home-screen-featured-sub">See current events, use the maps to see what&apos;s going on around you, and a huge library of OSINT resources, all at your fingertips. It&apos;s kind of like a personal Palantir if Palantir wasn&apos;t evil and ushering in a surveillance state.</p>
               </div>
             )}
-            <LatestBulletin onOpen={() => onNavigate?.('bulletin')} />
+            <LatestBulletin onOpen={() => onNavigate?.('ppn')} />
             <section className="home-screen-section home-screen-threat">
               <div className="home-screen-threat-head">
                 <h2 className="home-screen-section-title"><img src={THIELBOT_LOGO_SRC} alt="" style={{ width: 22, height: 22, objectFit: 'contain', verticalAlign: 'middle', marginRight: 6, background: 'transparent' }} />ThielBot&apos;s Threat Summary</h2>

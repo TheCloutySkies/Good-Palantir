@@ -1,0 +1,41 @@
+# Weekly storage audit: actual bucket usage, Auth/Firestore counts and pause flag.
+#
+# Listing objects is a Class A operation counted against the 5,000 uploads/month
+# free allotment, so this runs once a week instead of every few minutes.
+name: Firebase storage audit
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/firebase-storage-audit.yml'
+      - 'Documents/SuperMap/situational-awareness-api/scripts/firebase-storage-audit.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-storage-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install the Admin SDK
+        working-directory: Documents/SuperMap/situational-awareness-api
+        run: npm install firebase-admin --no-save --no-audit --no-fund
+      - name: Audit storage and write the pause flag
+        working-directory: Documents/SuperMap/situational-awareness-api
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_STORAGE_BUCKET: ${{ secrets.FIREBASE_STORAGE_BUCKET }}
+        run: node scripts/firebase-storage-audit.mjs
