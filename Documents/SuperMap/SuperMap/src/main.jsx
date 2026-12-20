@@ -65,7 +65,17 @@ createRoot(document.getElementById('root')).render(
           <MessengerOverlay />
         </AccountsProvider>
       </BrowserRouter>
-      <Analytics />
+      {/* Vercel's analytics lives on the web deployment only: inside the phone
+          wrappers there is no /_vercel path for the script, and a shared case
+          id is a capability, so it leaves the page masked. */}
+      {isNativeApp() ? null : (
+        <Analytics
+          beforeSend={(event) => ({
+            ...event,
+            url: String(event?.url || '').replace(/\/batman\/shared\/[^/?#]+/, '/batman/shared/[case]'),
+          })}
+        />
+      )}
     </ErrorBoundary>
   </StrictMode>,
 )

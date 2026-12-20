@@ -271,6 +271,7 @@ export default function ResourcesView({ resourcesScrollRef, embedded = false }) 
             src={embedUrl}
             className="resources-embed-frame"
             sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+            referrerPolicy="no-referrer"
           />
         </div>
       )}
