@@ -29,7 +29,9 @@ export async function uploadChatMedia({ conversationId, messageId, file, memberU
   }
   const firebase = getAccountsFirebase()
   if (!firebase?.storage) return { ok: false, error: 'Photos and files need the live account database.' }
-  const [memberA, memberB] = [...(memberUids || [])].sort()
+  const uniqueMembers = [...new Set((memberUids || []).filter(Boolean))].sort()
+  const memberA = uniqueMembers[0] || ''
+  const memberB = uniqueMembers[1] || memberA
   const path = chatMediaPath(conversationId, messageId)
   const objectRef = ref(firebase.storage, path)
   try {
