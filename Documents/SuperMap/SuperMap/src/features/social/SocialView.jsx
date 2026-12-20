@@ -44,10 +44,10 @@ import {
   plainProfile,
   sanitizeCustomCss,
   subscribeActivity,
-  subscribeAlbums,
   subscribeBulletinComments,
   subscribeBulletins,
   subscribeProfile,
+  subscribePublicAlbums,
   touchProfilePresence,
   updateSocialProfile,
 } from './socialApi'
@@ -280,7 +280,7 @@ export default function SocialView({ embedded = false } = {}) {
   }, [user])
   useEffect(() => subscribeActivity(setActivity), [])
   useEffect(() => subscribeBulletins(setBulletins), [])
-  useEffect(() => subscribeAlbums(null, setAlbums), [])
+  useEffect(() => subscribePublicAlbums(setAlbums), [])
   useEffect(() => {
     ensureStarterBoards().catch(() => {})
     return subscribeBoards(setBoards)
@@ -472,7 +472,12 @@ export default function SocialView({ embedded = false } = {}) {
     event.preventDefault()
     if (!requireRealUser()) return
     setAlbumError('')
-    const result = await createAlbum({ author: user, title: albumTitle, description: albumAbout })
+    const result = await createAlbum({
+      author: user,
+      title: albumTitle,
+      description: albumAbout,
+      visibility: user?.visibility === 'private' ? 'private' : 'public',
+    })
     if (!result.ok) {
       setAlbumError(result.error || 'Could not create the album.')
       return

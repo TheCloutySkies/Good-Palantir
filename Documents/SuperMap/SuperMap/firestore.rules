@@ -80,26 +80,59 @@ service cloud.firestore {
     // nothing private lives here: the email and the vault passcode hash are in
     // users/{uid}/private/profile, which only the owner can read or write.
     //
-    // A pal is one uid in the other account's `pals` list, so accepting a
-    // request writes the pair into both documents. Only the owner writes their
-    // profile; a pal may touch nothing there but their own uid, and only with a
-    // request behind it.
+    // A pal is one document in the other account's `pals` subcollection. Its
+    // path carries the uid, so a query rule can prove "this account is a pal"
+    // from the fixed path alone. A `list` rule cannot call get() on a path built
+    // from the document being returned, which is why the list is no longer an
+    // array on the profile document.
     function palRequestBetween(a, b) {
       return exists(/databases/$(database)/documents/friend_requests/$(a + '__' + b))
         || exists(/databases/$(database)/documents/friend_requests/$(b + '__' + a));
     }
+    function profileDoc(uid) {
+      let path = /databases/$(database)/documents/users/$(uid);
+      return exists(path) ? get(path).data : {};
+    }
+    function isPal(uid) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(uid)/pals/$(request.auth.uid));
+    }
+    function profileIsPrivate(uid) {
+      return profileDoc(uid).get('visibility', 'public') == 'private';
+    }
+    // What the Settings screen promises: a private profile opens its posts,
+    // albums and wall comments to its owner and its pals alone. The profile
+    // document itself stays in the directory (name, emoji, bio, Top 8), and an
+    // admin can always read for moderation.
+    function seesProfile(uid) {
+      return signedIn() && (
+        request.auth.uid == uid
+        || isAdmin()
+        || !profileIsPrivate(uid)
+        || isPal(uid)
+      );
+    }
+    // Who may see the pal list: the owner and an admin always, everyone, or
+    // pals alone.
+    function seesPalList(uid) {
+      let show = profileDoc(uid).get('showPals', 'everyone');
+      return signedIn() && (
+        request.auth.uid == uid
+        || isAdmin()
+        || show == 'everyone'
+        || (show == 'pals' && isPal(uid))
+      );
+    }
     function profileFields() {
       let data = request.resource.data;
       return data.uid == request.auth.uid
-        && !data.keys().hasAny(['email', 'vaultLock', 'admin', 'isAdmin'])
+        && !data.keys().hasAny(['email', 'vaultLock', 'admin', 'isAdmin', 'pals'])
         && (!data.keys().hasAny(['displayName']) || data.displayName is string)
         && (!data.keys().hasAny(['bio']) || data.bio == null || (data.bio is string && data.bio.size() <= 400))
         && (!data.keys().hasAny(['bulletinTagline']) || data.bulletinTagline == null || (data.bulletinTagline is string && data.bulletinTagline.size() <= 120))
         && (!data.keys().hasAny(['visibility']) || data.visibility in ['public', 'private'])
         && (!data.keys().hasAny(['showPals']) || data.showPals in ['everyone', 'pals', 'nobody'])
         && (!data.keys().hasAny(['searchable']) || data.searchable is bool)
-        && (!data.keys().hasAny(['pals'])
-          || (data.pals is list && data.pals.size() <= 200))
         && (!data.keys().hasAny(['mood']) || data.mood == null || (data.mood is string && data.mood.size() <= 120))
         && (!data.keys().hasAny(['headline']) || data.headline == null || (data.headline is string && data.headline.size() <= 120))
         && (!data.keys().hasAny(['aboutMe']) || data.aboutMe == null || (data.aboutMe is string && data.aboutMe.size() <= 2000))
@@ -141,44 +174,106 @@ service cloud.firestore {
             && request.resource.data.memberCount == beforeCount - 1)
         );
     }
-    function onlyPalList() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pals'])
-        && request.resource.data.keys().hasAny(['pals'])
-        && resource.data.keys().hasAny(['pals']);
-    }
-    function palListChange(uid) {
-      return signedIn()
-        && request.auth.uid != uid
-        && onlyPalList()
-        && (
-          (request.resource.data.pals.hasAll([request.auth.uid])
-            && !resource.data.pals.hasAll([request.auth.uid])
-            && palRequestBetween(request.auth.uid, uid))
-          || (resource.data.pals.hasAll([request.auth.uid])
-            && !request.resource.data.pals.hasAll([request.auth.uid]))
-        );
-    }
     match /users/{uid} {
-      allow read: if signedIn();
+      // The people search lists only accounts that kept `searchable` on, so the
+      // list rule needs the query to carry that filter; an admin may list all.
+      allow get: if signedIn();
+      allow list: if signedIn() && (resource.data.searchable == true || isAdmin());
       allow create: if isOwner(uid) && profileFields();
-      allow update: if (isOwner(uid) && profileFields()) || palListChange(uid) || profileViewChange(uid);
+      allow update: if (isOwner(uid) && profileFields()) || profileViewChange(uid);
       allow delete: if isOwner(uid);
       match /private/{docId} {
         allow read, write: if isOwner(uid);
       }
-      match /comments/{commentId} {
-        allow read: if signedIn();
+      // The pal list: accepting a request writes the pair into both lists, so a
+      // pal may add themselves to the other list with a request behind it;
+      // either side may take the link off.
+      match /pals/{palUid} {
+        allow read: if seesPalList(uid);
+        allow create: if signedIn()
+          && palUid != uid
+          && (uid == request.auth.uid || palUid == request.auth.uid)
+          && palRequestBetween(uid, palUid)
+          && request.resource.data.keys().hasOnly(['at'])
+          && request.resource.data.get('at', null) is number;
+        allow update: if false;
+        allow delete: if signedIn() && (uid == request.auth.uid || palUid == request.auth.uid);
+      }
+      // Profile posts (statuses and their replies) are the profile's own posts,
+      // so they open to the owner and pals alone on a private profile.
+      match /profile_posts/{postId} {
+        allow read: if seesProfile(uid);
         allow create: if notGuest()
           && notBanned()
-          && request.resource.data.authorUid == request.auth.uid
-          && request.resource.data.body is string
-          && request.resource.data.body.size() > 0
-          && request.resource.data.body.size() <= 1000;
+          && uid == request.auth.uid
+          && request.resource.data.get('ownerUid', null) == request.auth.uid
+          && request.resource.data.get('title', null) is string
+          && request.resource.data.get('title', '').size() > 0
+          && request.resource.data.get('title', '').size() <= 180;
+        allow update: if notGuest()
+          && uid == request.auth.uid
+          && resource.data.get('ownerUid', null) == request.auth.uid;
+        allow delete: if isAdmin()
+          || (notGuest() && uid == request.auth.uid && resource.data.get('ownerUid', null) == request.auth.uid);
+      }
+      match /comments/{commentId} {
+        allow read: if seesProfile(uid);
+        allow create: if notGuest()
+          && notBanned()
+          && seesProfile(uid)
+          && request.resource.data.get('authorUid', null) == request.auth.uid
+          && request.resource.data.get('body', null) is string
+          && request.resource.data.get('body', '').size() > 0
+          && request.resource.data.get('body', '').size() <= 1000;
         allow update: if false;
         allow delete: if isAdmin()
           || (signedIn() && request.auth.uid == uid)
-          || (notGuest() && resource.data.authorUid == request.auth.uid);
+          || (notGuest() && resource.data.get('authorUid', null) == request.auth.uid);
       }
+      // Photo albums and their photos are the profile's posts too. An album
+      // also carries `visibility`, copied from the profile when it is made and
+      // kept in step when the privacy setting changes, so the public Photos tab
+      // can list every public album in one collection-group query.
+      match /albums/{albumId} {
+        allow read: if seesProfile(uid);
+        allow create: if notGuest()
+          && notBanned()
+          && uid == request.auth.uid
+          && request.resource.data.get('ownerUid', null) == request.auth.uid
+          && request.resource.data.get('title', null) is string
+          && request.resource.data.get('title', '').size() > 0
+          && request.resource.data.get('title', '').size() <= 100
+          && request.resource.data.get('visibility', '') in ['public', 'private'];
+        allow update: if isAdmin()
+          || (notGuest() && uid == request.auth.uid
+            && resource.data.get('ownerUid', null) == request.auth.uid
+            && request.resource.data.get('ownerUid', null) == request.auth.uid);
+        allow delete: if isAdmin()
+          || (notGuest() && uid == request.auth.uid && resource.data.get('ownerUid', null) == request.auth.uid);
+        match /photos/{photoId} {
+          allow read: if seesProfile(uid);
+          allow create: if notGuest()
+            && notBanned()
+            && uid == request.auth.uid
+            && request.resource.data.get('ownerUid', null) == request.auth.uid
+            && request.resource.data.get('url', null) is string
+            && request.resource.data.get('url', '').size() > 0
+            && request.resource.data.get('url', '').size() <= 1000;
+          allow update: if false;
+          allow delete: if isAdmin()
+            || (notGuest() && uid == request.auth.uid && resource.data.get('ownerUid', null) == request.auth.uid);
+        }
+      }
+    }
+
+    // Two cross-account lists are collection-group queries:
+    //   profile_posts — the moderation panel lists recent posts, admin only.
+    //   albums — the public Photos tab lists albums marked public, one query.
+    match /{path=**}/profile_posts/{postId} {
+      allow read: if isAdmin();
+    }
+    match /{path=**}/albums/{albumId} {
+      allow read: if signedIn() && resource.data.visibility == 'public';
     }
 
     // Palantir Pals: one request per pair of accounts, read and answered by the
@@ -209,18 +304,6 @@ service cloud.firestore {
         && request.resource.data.title.size() > 0
         && request.resource.data.title.size() <= 180;
       allow update, delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
-    }
-
-    match /profile_posts/{postId} {
-      allow read: if true;
-      allow create: if notGuest()
-        && notBanned()
-        && request.resource.data.ownerUid == request.auth.uid
-        && request.resource.data.title is string
-        && request.resource.data.title.size() > 0
-        && request.resource.data.title.size() <= 180;
-      allow update: if notGuest() && resource.data.ownerUid == request.auth.uid;
-      allow delete: if isAdmin() || (notGuest() && resource.data.ownerUid == request.auth.uid);
     }
 
     // A board is owned by whoever created it. Anyone signed in may bump the
@@ -307,33 +390,6 @@ service cloud.firestore {
       }
     }
 
-    // Photo albums are scoped to one owner; photos are owned by whoever
-    // uploaded them. Anyone signed in reads; only the owner adds or removes.
-    match /albums/{albumId} {
-      allow read: if true;
-      allow create: if notGuest()
-        && notBanned()
-        && request.resource.data.ownerUid == request.auth.uid
-        && request.resource.data.title is string
-        && request.resource.data.title.size() > 0
-        && request.resource.data.title.size() <= 100;
-      allow update: if isAdmin()
-        || (notGuest() && resource.data.ownerUid == request.auth.uid
-          && request.resource.data.ownerUid == request.auth.uid);
-      allow delete: if isAdmin() || (notGuest() && resource.data.ownerUid == request.auth.uid);
-      match /photos/{photoId} {
-        allow read: if true;
-        allow create: if notGuest()
-          && notBanned()
-          && request.resource.data.ownerUid == request.auth.uid
-          && request.resource.data.url is string
-          && request.resource.data.url.size() > 0
-          && request.resource.data.url.size() <= 1000;
-        allow update: if false;
-        allow delete: if isAdmin() || (notGuest() && resource.data.ownerUid == request.auth.uid);
-      }
-    }
-
     // The public activity stream. Entries are immutable and owned by their actor.
     match /activity/{activityId} {
       allow read: if true;
@@ -371,9 +427,15 @@ service cloud.firestore {
     }
 
     // A conversation is a direct chat, a group chat or a public room.
-    //   dm:    two members, ids are the sorted uid pair.
-    //   group: two or more members, named.
-    //   room:  visibility 'public'; anyone may read, signed-in accounts may post.
+    //   dm:    two members; the id is the sorted uid pair (`a__b`).
+    //   group: two or more members, named; the id starts with `group_`.
+    //   room:  visibility 'public'; the id starts with `room_`; anyone signed in
+    //          may read and post, and may join by adding only themselves.
+    //
+    // Who a chat was made with never changes: a member cannot add a third
+    // account to a DM or turn it into a public room, and a stranger cannot
+    // change who is in a chat. Only a public room takes new members, and only
+    // the account joining adds itself.
     match /conversations/{conversationId} {
       function conversationDoc() {
         return get(/databases/$(database)/documents/conversations/$(conversationId)).data;
@@ -390,7 +452,37 @@ service cloud.firestore {
       }
       function mayReadConversation() {
         return conversationIsPublicRoom()
-          || (signedIn() && request.auth.uid in conversationDoc().memberUids);
+          || (signedIn() && request.auth.uid in conversationDoc().get('memberUids', []));
+      }
+      // A DM is its sorted uid pair; a group or room carries its own kind and
+      // name, and a room is public and starts with its creator alone.
+      function newConversation() {
+        let data = request.resource.data;
+        let uids = data.get('memberUids', []);
+        return signedIn()
+          && uids is list
+          && request.auth.uid in uids
+          && (
+            ((!data.keys().hasAny(['kind']) || data.get('kind', '') == 'dm')
+              && !data.keys().hasAny(['visibility'])
+              && uids.size() == 2
+              && uids[0] != uids[1]
+              && ((uids[0] + '__' + uids[1] == conversationId)
+                || (uids[1] + '__' + uids[0] == conversationId)))
+            || (data.get('kind', '') == 'group'
+              && conversationId.matches('group_.*')
+              && uids.size() >= 2
+              && uids.size() <= 50
+              && data.get('name', null) is string
+              && data.get('name', '').size() <= 80)
+            || (data.get('kind', '') == 'room'
+              && conversationId.matches('room_.*')
+              && data.get('visibility', '') == 'public'
+              && uids.size() == 1
+              && uids[0] == request.auth.uid
+              && data.get('name', null) is string
+              && data.get('name', '').size() <= 80)
+          );
       }
       // Public rooms are readable without an account and listable by their query.
       allow get: if resourceIsPublicRoom()
@@ -399,25 +491,66 @@ service cloud.firestore {
       allow list: if resourceIsPublicRoom()
         || (signedIn() && resource.data.keys().hasAny(['memberUids'])
           && request.auth.uid in resource.data.memberUids);
-      allow create: if signedIn()
-        && request.auth.uid in request.resource.data.memberUids
-        && (
-          ((!request.resource.data.keys().hasAny(['kind']) || request.resource.data.get('kind', '') == 'dm')
-            && request.resource.data.memberUids.size() == 2)
-          || (request.resource.data.get('kind', '') == 'group'
-            && request.resource.data.memberUids.size() >= 2
-            && request.resource.data.memberUids.size() <= 50
-            && request.resource.data.get('name', '') is string
-            && request.resource.data.get('name', '').size() <= 80)
-          || (request.resource.data.get('kind', '') == 'room'
-            && request.resource.data.get('visibility', '') == 'public'
-            && request.resource.data.memberUids.size() >= 1
-            && request.resource.data.get('name', '') is string
-            && request.resource.data.get('name', '').size() <= 80)
-        );
+      allow create: if newConversation();
+      // The only fields a message, a read, a box change or a timer may move
+      // (kind is here so a DM made without one can be stamped 'dm'; membersKept
+      // keeps its value the same).
+      function updateFields() {
+        return ['kind', 'members', 'unread', 'box', 'readAtMs', 'requests', 'disappearMs', 'updatedAtMs', 'updatedAt', 'lastBody', 'lastSender', 'createdBy'];
+      }
+      function boundedUpdate() {
+        let data = request.resource.data;
+        return changedOnly(updateFields())
+          && data.get('readAtMs', {}).diff(resource.data.get('readAtMs', {})).affectedKeys().hasOnly([request.auth.uid])
+          && data.get('box', {}).diff(resource.data.get('box', {})).affectedKeys().hasOnly([request.auth.uid])
+          && data.get('unread', {}).size() <= 60
+          && data.get('members', {}).size() <= 60
+          && data.get('requests', {}).size() <= 60
+          && (!data.keys().hasAny(['lastBody'])
+            || (data.get('lastBody', null) is string && data.get('lastBody', '').size() <= 140))
+          && (!data.keys().hasAny(['lastSender'])
+            || (data.get('lastSender', null) is string && data.get('lastSender', '').size() <= 80))
+          && (!data.keys().hasAny(['updatedAtMs']) || data.get('updatedAtMs', null) is number)
+          && (!data.keys().hasAny(['disappearMs'])
+            || (data.get('disappearMs', null) is number
+              && data.get('disappearMs', 0) >= 30000
+              && data.get('disappearMs', 0) <= 2592000000))
+          && (data.get('createdBy', '') == resource.data.get('createdBy', '')
+            || (!resource.data.keys().hasAny(['createdBy']) && data.get('createdBy', null) == request.auth.uid));
+      }
+      // Who the chat is with stays put: the member list, the kind, and the
+      // room or group name and description.
+      function membersKept() {
+        let data = request.resource.data;
+        return data.get('memberUids', []) == resource.data.get('memberUids', [])
+          && data.get('kind', 'dm') == resource.data.get('kind', 'dm')
+          && data.get('visibility', '') == resource.data.get('visibility', '')
+          && data.get('name', '') == resource.data.get('name', '')
+          && data.get('emoji', '') == resource.data.get('emoji', '')
+          && data.get('description', '') == resource.data.get('description', '');
+      }
+      // A room takes a new member: the account joining adds only itself, with
+      // only its own member, box and unread rows. A member already in the room
+      // cannot use the join rule to add someone else.
+      function roomJoin() {
+        let before = resource.data.get('memberUids', []);
+        let data = request.resource.data;
+        let after = data.get('memberUids', null);
+        return changedOnly(['memberUids', 'members', 'box', 'unread'])
+          && after is list
+          && after.hasAll(before)
+          && !before.hasAll([request.auth.uid])
+          && after.size() == before.size() + 1
+          && after.hasAll([request.auth.uid])
+          && data.get('members', {}).diff(resource.data.get('members', {})).affectedKeys().hasOnly([request.auth.uid])
+          && data.get('box', {}).diff(resource.data.get('box', {})).affectedKeys().hasOnly([request.auth.uid])
+          && data.get('unread', {}).diff(resource.data.get('unread', {})).affectedKeys().hasOnly([request.auth.uid]);
+      }
       allow update: if signedIn() && (
-        request.auth.uid in resource.data.memberUids
-        || resourceIsPublicRoom()
+        (request.auth.uid in resource.data.get('memberUids', [])
+          && membersKept()
+          && boundedUpdate())
+        || (resourceIsPublicRoom() && roomJoin())
       );
       allow delete: if false;
       // The typing row lives beside the conversation, which is where the client
@@ -428,7 +561,7 @@ service cloud.firestore {
         allow write: if signedIn()
           && uid == request.auth.uid
           && (
-            request.auth.uid in conversationDoc().memberUids
+            request.auth.uid in conversationDoc().get('memberUids', [])
             || conversationIsPublicRoom()
           );
       }
@@ -436,37 +569,40 @@ service cloud.firestore {
         // A public room's messages are readable without an account; group and
         // direct messages only by their members.
         allow read: if conversationIsPublicRoom()
-          || (signedIn() && request.auth.uid in conversationDoc().memberUids);
+          || (signedIn() && request.auth.uid in conversationDoc().get('memberUids', []));
         allow create: if signedIn()
           && (
-            request.auth.uid in conversationDoc().memberUids
+            request.auth.uid in conversationDoc().get('memberUids', [])
             || conversationIsPublicRoom()
           )
-          && request.resource.data.fromUid == request.auth.uid
+          && request.resource.data.get('fromUid', null) == request.auth.uid
           && (
-            (request.resource.data.body is string && request.resource.data.body.size() > 0)
+            (request.resource.data.get('body', null) is string
+              && request.resource.data.get('body', '').size() > 0)
             || request.resource.data.keys().hasAny(['media', 'item'])
           )
-          && (!request.resource.data.keys().hasAny(['body']) || request.resource.data.body.size() <= 4000)
+          && (!request.resource.data.keys().hasAny(['body'])
+            || (request.resource.data.get('body', null) is string
+              && request.resource.data.get('body', '').size() <= 4000))
           && (
             !request.resource.data.keys().hasAny(['expiresAtMs'])
             || (
-              request.resource.data.expiresAtMs is number
-              && request.resource.data.expiresAtMs >= request.time.toMillis() - 120000
-              && request.resource.data.expiresAtMs <= request.time.toMillis() + 2764800000
+              request.resource.data.get('expiresAtMs', null) is number
+              && request.resource.data.get('expiresAtMs', 0) >= request.time.toMillis() - 120000
+              && request.resource.data.get('expiresAtMs', 0) <= request.time.toMillis() + 2764800000
             )
           )
           // A disappearing photo never stays longer than a week.
           && (
             !request.resource.data.keys().hasAny(['media'])
             || !request.resource.data.keys().hasAny(['expiresAtMs'])
-            || request.resource.data.expiresAtMs <= request.time.toMillis() + 604800000
+            || request.resource.data.get('expiresAtMs', 0) <= request.time.toMillis() + 604800000
           );
         // A reaction is the one change a message allows: reactions only, by a
         // member (or any signed-in account in a public room), and bounded.
         allow update: if signedIn()
           && (
-            request.auth.uid in conversationDoc().memberUids
+            request.auth.uid in conversationDoc().get('memberUids', [])
             || conversationIsPublicRoom()
           )
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
@@ -474,7 +610,7 @@ service cloud.firestore {
           && request.resource.data.reactions.size() <= 24;
         allow delete: if signedIn()
           && (
-            request.auth.uid in conversationDoc().memberUids
+            request.auth.uid in conversationDoc().get('memberUids', [])
             || conversationIsPublicRoom()
           )
           && resource.data.expiresAtMs is number

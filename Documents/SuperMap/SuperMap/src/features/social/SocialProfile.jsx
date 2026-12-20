@@ -229,7 +229,9 @@ export default function SocialProfile({
 
   const pals = palsOf(profile)
   const palKey = pals.join(',')
-  const isPal = Boolean(viewer?.uid && pals.includes(viewer.uid))
+  // The viewer's own pal list is the one list they can always read, so it
+  // answers whether they are a pal even when this profile hides its own list.
+  const isPal = Boolean(viewer?.uid && (pals.includes(viewer.uid) || palsOf(viewer).includes(profile?.uid)))
   const isSelf = Boolean(viewer?.uid && profile?.uid === viewer.uid)
   const locked = profile?.visibility === 'private' && !isSelf && !isPal
   const palListOpen = own || profile?.showPals === 'everyone' || (profile?.showPals === 'pals' && isPal)
@@ -242,7 +244,10 @@ export default function SocialProfile({
     recordProfileView(profile.uid, viewer?.uid)
   }, [profile?.uid, viewer?.uid])
 
-  useEffect(() => subscribeProfileComments(profile?.uid, setComments), [profile?.uid])
+  useEffect(() => {
+    if (locked) return undefined
+    return subscribeProfileComments(profile?.uid, setComments)
+  }, [profile?.uid, locked])
   useEffect(() => {
     if (locked) return undefined
     return subscribeStatuses(profile?.uid, setStatuses)

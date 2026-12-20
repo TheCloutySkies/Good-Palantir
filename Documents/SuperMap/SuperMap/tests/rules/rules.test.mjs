@@ -17,6 +17,7 @@ import {
 } from '@firebase/rules-unit-testing'
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   getDoc,
@@ -26,6 +27,7 @@ import {
   query,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -44,6 +46,10 @@ function makeContext(name) {
       return env.authenticatedContext('attacker-uid', { email: 'attacker@example.com', email_verified: true })
     case 'owner':
       return env.authenticatedContext('owner-uid', { email: 'owner@example.com', email_verified: true })
+    case 'privateOwner':
+      return env.authenticatedContext('private-uid', { email: 'private@example.com', email_verified: true })
+    case 'hiddenOwner':
+      return env.authenticatedContext('hidden-uid', { email: 'hidden@example.com', email_verified: true })
     case 'claimAdmin':
       return env.authenticatedContext('admin-uid', { admin: true, email: 'someone@example.com', email_verified: true })
     case 'emailFallbackAdmin':
@@ -93,10 +99,90 @@ beforeEach(async () => {
       displayName: 'Victim',
       handle: '@victim',
       discoverable: true,
+      visibility: 'public',
+      searchable: true,
+      showPals: 'everyone',
     })
     await setDoc(doc(db, 'users/owner-uid/private/profile'), {
       email: 'victim@example.com',
       vaultLock: { digits: 4, hash: 'a'.repeat(64) },
+    })
+    await setDoc(doc(db, 'users/private-uid'), {
+      uid: 'private-uid',
+      displayName: 'Private',
+      handle: '@private',
+      discoverable: true,
+      visibility: 'private',
+      searchable: true,
+      showPals: 'pals',
+    })
+    await setDoc(doc(db, 'users/hidden-uid'), {
+      uid: 'hidden-uid',
+      displayName: 'Hidden',
+      handle: '@hidden',
+      discoverable: false,
+      visibility: 'public',
+      searchable: false,
+      showPals: 'nobody',
+    })
+    // Pal lists: owner-uid and private-uid are each other's pals, and
+    // hidden-uid lists owner-uid while hiding the list from everyone.
+    await setDoc(doc(db, 'users/private-uid/pals/owner-uid'), { at: 1 })
+    await setDoc(doc(db, 'users/owner-uid/pals/private-uid'), { at: 1 })
+    await setDoc(doc(db, 'users/hidden-uid/pals/owner-uid'), { at: 1 })
+    // Profile content under each account: one public account, one private one.
+    await setDoc(doc(db, 'users/owner-uid/profile_posts/pp-public'), {
+      id: 'pp-public',
+      ownerUid: 'owner-uid',
+      authorUid: 'owner-uid',
+      title: 'Public status',
+      type: 'status',
+      createdAtMs: 1,
+    })
+    await setDoc(doc(db, 'users/owner-uid/albums/al-public'), {
+      id: 'al-public',
+      ownerUid: 'owner-uid',
+      title: 'Public album',
+      visibility: 'public',
+      createdAtMs: 1,
+    })
+    await setDoc(doc(db, 'users/private-uid/profile_posts/pp-1'), {
+      id: 'pp-1',
+      ownerUid: 'private-uid',
+      authorUid: 'private-uid',
+      title: 'Private status',
+      type: 'status',
+      createdAtMs: 1,
+    })
+    await setDoc(doc(db, 'users/private-uid/albums/al-1'), {
+      id: 'al-1',
+      ownerUid: 'private-uid',
+      title: 'Private album',
+      visibility: 'private',
+      createdAtMs: 1,
+    })
+    await setDoc(doc(db, 'users/private-uid/albums/al-1/photos/ph-1'), {
+      id: 'ph-1',
+      albumId: 'al-1',
+      ownerUid: 'private-uid',
+      url: 'https://example.com/p.jpg',
+      createdAtMs: 1,
+    })
+    await setDoc(doc(db, 'users/private-uid/comments/c-1'), {
+      id: 'c-1',
+      authorUid: 'owner-uid',
+      authorName: 'Victim',
+      body: 'Private wall comment',
+      createdAtMs: 1,
+    })
+    // One pending request between attacker-uid and b-uid, so a pal link may be
+    // written for that pair and nowhere else.
+    await setDoc(doc(db, 'friend_requests/attacker-uid__b-uid'), {
+      pair: 'attacker-uid__b-uid',
+      fromUid: 'attacker-uid',
+      toUid: 'b-uid',
+      memberUids: ['attacker-uid', 'b-uid'],
+      status: 'pending',
     })
     await setDoc(doc(db, 'boards/owner-board'), {
       name: 'Owner board',
@@ -114,8 +200,38 @@ beforeEach(async () => {
     })
     await setDoc(doc(db, 'bans/banned-uid'), { uid: 'banned-uid', active: true, reason: 'spam' })
     await setDoc(doc(db, 'reports/report-1'), { reporterUid: 'owner-uid', reason: 'broken', note: 'typo' })
-    await setDoc(doc(db, 'conversations/a__b'), { memberUids: ['a-uid', 'b-uid'], members: {} })
-    await setDoc(doc(db, 'conversations/guest__b'), { memberUids: ['b-uid', 'guest-uid'], members: {} })
+    // Chats: a direct message with its two members, a group, a public room,
+    // and the pair fixtures the typing and guest cases use.
+    await setDoc(doc(db, 'conversations/attacker-uid__b-uid'), {
+      kind: 'dm',
+      memberUids: ['attacker-uid', 'b-uid'],
+      members: {},
+    })
+    await setDoc(doc(db, 'conversations/attacker-uid__b-uid/messages/m-1'), {
+      fromUid: 'attacker-uid',
+      body: 'Hello',
+    })
+    await setDoc(doc(db, 'conversations/group_1'), {
+      kind: 'group',
+      name: 'Crew',
+      memberUids: ['attacker-uid', 'b-uid'],
+    })
+    await setDoc(doc(db, 'conversations/room_1'), {
+      kind: 'room',
+      visibility: 'public',
+      name: 'Lobby',
+      memberUids: ['owner-uid'],
+    })
+    await setDoc(doc(db, 'conversations/a-uid__b-uid'), {
+      kind: 'dm',
+      memberUids: ['a-uid', 'b-uid'],
+      members: {},
+    })
+    await setDoc(doc(db, 'conversations/b-uid__guest-uid'), {
+      kind: 'dm',
+      memberUids: ['b-uid', 'guest-uid'],
+      members: {},
+    })
     await setDoc(doc(db, 'secure_drops/drop-1'), { expiresAtMs: Date.now() + 60000 })
   })
 })
@@ -273,7 +389,7 @@ test('a guest reads but cannot post on the public surfaces', async () => {
     body: 'Should be refused.',
     authorUid: 'guest-uid',
   }))
-  await assertFails(setDoc(doc(db, 'profile_posts/pp-guest'), {
+  await assertFails(setDoc(doc(db, 'users/guest-uid/profile_posts/pp-guest'), {
     ownerUid: 'guest-uid',
     title: 'Should be refused.',
     type: 'thought',
@@ -293,17 +409,16 @@ test('a guest keeps the vault, the chat and the cases', async () => {
     title: 'Saved place',
     createdAtMs: Date.now(),
   }))
-  await assertSucceeds(setDoc(doc(db, 'conversations/guest__b'), {
-    memberUids: ['b-uid', 'guest-uid'],
+  await assertSucceeds(setDoc(doc(db, 'conversations/b-uid__guest-uid'), {
     updatedAtMs: Date.now(),
   }, { merge: true }))
 })
 
 test('a typing row is written by its member only', async () => {
   const db = dbFor('memberB')
-  await assertSucceeds(setDoc(doc(db, 'conversations/a__b/typing/b-uid'), { atMs: Date.now() }))
-  await assertFails(setDoc(doc(db, 'conversations/a__b/typing/a-uid'), { atMs: Date.now() }))
-  await assertFails(setDoc(doc(dbFor('attacker'), 'conversations/a__b/typing/attacker-uid'), { atMs: Date.now() }))
+  await assertSucceeds(setDoc(doc(db, 'conversations/a-uid__b-uid/typing/b-uid'), { atMs: Date.now() }))
+  await assertFails(setDoc(doc(db, 'conversations/a-uid__b-uid/typing/a-uid'), { atMs: Date.now() }))
+  await assertFails(setDoc(doc(dbFor('attacker'), 'conversations/a-uid__b-uid/typing/attacker-uid'), { atMs: Date.now() }))
 })
 
 test('a secure drop is a capability, never a listing', async () => {
@@ -348,6 +463,23 @@ test('the directory needs a sign-in', async () => {
   await assertFails(getDocs(query(collection(db, 'users'), limit(10))))
 })
 
+test('people search lists only searchable accounts, and a profile still opens by id', async () => {
+  const db = dbFor('attacker')
+  // The list rule needs the query to carry the searchable filter.
+  await assertFails(getDocs(query(collection(db, 'users'), limit(10))))
+  const listed = await assertSucceeds(getDocs(query(
+    collection(db, 'users'),
+    where('searchable', '==', true),
+    limit(10),
+  )))
+  assert.deepEqual(listed.docs.map((row) => row.id).sort(), ['owner-uid', 'private-uid'])
+  // A non-searchable account still opens by id; a signed-out visitor does not.
+  await assertSucceeds(getDoc(doc(db, 'users/hidden-uid')))
+  await assertFails(getDoc(doc(dbFor('anyone'), 'users/hidden-uid')))
+  // An admin may list the whole directory without the filter.
+  await assertSucceeds(getDocs(query(collection(dbFor('claimAdmin'), 'users'), limit(10))))
+})
+
 test('a social profile saves its own fields with limits', async () => {
   const db = dbFor('owner')
   await assertSucceeds(setDoc(doc(db, 'users/owner-uid'), {
@@ -373,6 +505,11 @@ test('a social profile saves its own fields with limits', async () => {
   await assertFails(setDoc(doc(db, 'users/owner-uid'), {
     uid: 'owner-uid',
     topFriends: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'],
+  }, { merge: true }))
+  // The pal list lives in the subcollection now, not as a field on the profile.
+  await assertFails(setDoc(doc(db, 'users/owner-uid'), {
+    uid: 'owner-uid',
+    pals: ['b-uid'],
   }, { merge: true }))
 })
 
@@ -435,33 +572,278 @@ test('a real account posts bulletins and comments; guests cannot', async () => {
 })
 
 test('albums and photos belong to their owners', async () => {
-  await assertSucceeds(setDoc(doc(dbFor('owner'), 'albums/a-1'), {
+  await assertSucceeds(setDoc(doc(dbFor('owner'), 'users/owner-uid/albums/a-1'), {
     id: 'a-1',
     ownerUid: 'owner-uid',
     title: 'Summer',
+    visibility: 'public',
     createdAtMs: Date.now(),
   }))
-  await assertFails(setDoc(doc(dbFor('attacker'), 'albums/a-fake'), {
+  await assertFails(setDoc(doc(dbFor('attacker'), 'users/owner-uid/albums/a-fake'), {
     id: 'a-fake',
     ownerUid: 'owner-uid',
     title: 'Not mine',
+    visibility: 'public',
   }))
-  await assertSucceeds(setDoc(doc(dbFor('owner'), 'albums/a-1/photos/p-1'), {
+  await assertSucceeds(setDoc(doc(dbFor('owner'), 'users/owner-uid/albums/a-1/photos/p-1'), {
     id: 'p-1',
     albumId: 'a-1',
     ownerUid: 'owner-uid',
     url: 'https://example.com/photo.jpg',
   }))
-  await assertFails(setDoc(doc(dbFor('attacker'), 'albums/a-1/photos/p-2'), {
+  await assertFails(setDoc(doc(dbFor('attacker'), 'users/owner-uid/albums/a-1/photos/p-2'), {
     id: 'p-2',
     albumId: 'a-1',
     ownerUid: 'owner-uid',
     url: 'https://example.com/fake.jpg',
   }))
-  await assertFails(deleteDoc(doc(dbFor('attacker'), 'albums/a-1/photos/p-1')))
-  await assertSucceeds(deleteDoc(doc(dbFor('owner'), 'albums/a-1/photos/p-1')))
-  await assertFails(deleteDoc(doc(dbFor('attacker'), 'albums/a-1')))
-  await assertSucceeds(deleteDoc(doc(dbFor('owner'), 'albums/a-1')))
+  await assertFails(deleteDoc(doc(dbFor('attacker'), 'users/owner-uid/albums/a-1/photos/p-1')))
+  await assertSucceeds(deleteDoc(doc(dbFor('owner'), 'users/owner-uid/albums/a-1/photos/p-1')))
+  await assertFails(deleteDoc(doc(dbFor('attacker'), 'users/owner-uid/albums/a-1')))
+  await assertSucceeds(deleteDoc(doc(dbFor('owner'), 'users/owner-uid/albums/a-1')))
+})
+
+test('a private profile opens its posts, albums and comments to its owner and pals alone', async () => {
+  const privateOwnerDb = dbFor('privateOwner')
+  const palDb = dbFor('owner')
+  const attackerDb = dbFor('attacker')
+  const guestDb = dbFor('guest')
+  const adminDb = dbFor('claimAdmin')
+
+  // The owner, a pal and an admin read the private posts, albums and comments.
+  await assertSucceeds(getDoc(doc(privateOwnerDb, 'users/private-uid/profile_posts/pp-1')))
+  await assertSucceeds(getDoc(doc(palDb, 'users/private-uid/profile_posts/pp-1')))
+  await assertSucceeds(getDocs(collection(palDb, 'users/private-uid/profile_posts')))
+  await assertSucceeds(getDoc(doc(palDb, 'users/private-uid/albums/al-1')))
+  await assertSucceeds(getDocs(collection(palDb, 'users/private-uid/albums')))
+  await assertSucceeds(getDoc(doc(palDb, 'users/private-uid/albums/al-1/photos/ph-1')))
+  await assertSucceeds(getDoc(doc(palDb, 'users/private-uid/comments/c-1')))
+  await assertSucceeds(getDoc(doc(adminDb, 'users/private-uid/profile_posts/pp-1')))
+  await assertSucceeds(getDoc(doc(adminDb, 'users/private-uid/albums/al-1')))
+  await assertSucceeds(getDoc(doc(adminDb, 'users/private-uid/comments/c-1')))
+
+  // A signed-in stranger and a guest get nothing: no single get and no list.
+  for (const db of [attackerDb, guestDb]) {
+    await assertFails(getDoc(doc(db, 'users/private-uid/profile_posts/pp-1')))
+    await assertFails(getDocs(collection(db, 'users/private-uid/profile_posts')))
+    await assertFails(getDoc(doc(db, 'users/private-uid/albums/al-1')))
+    await assertFails(getDocs(collection(db, 'users/private-uid/albums')))
+    await assertFails(getDoc(doc(db, 'users/private-uid/albums/al-1/photos/ph-1')))
+    await assertFails(getDoc(doc(db, 'users/private-uid/comments/c-1')))
+    await assertFails(getDocs(collection(db, 'users/private-uid/comments')))
+  }
+
+  // A public profile's content stays open to any signed-in account.
+  await assertSucceeds(getDoc(doc(attackerDb, 'users/owner-uid/profile_posts/pp-public')))
+  await assertSucceeds(getDoc(doc(attackerDb, 'users/owner-uid/albums/al-public')))
+  await assertSucceeds(getDoc(doc(guestDb, 'users/owner-uid/profile_posts/pp-public')))
+
+  // Writes stay with the owner, and an album must state its visibility.
+  await assertSucceeds(setDoc(doc(privateOwnerDb, 'users/private-uid/profile_posts/pp-new'), {
+    ownerUid: 'private-uid',
+    title: 'New status',
+    type: 'status',
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'users/private-uid/profile_posts/pp-fake'), {
+    ownerUid: 'attacker-uid',
+    title: 'Not mine',
+    type: 'status',
+  }))
+  await assertFails(setDoc(doc(privateOwnerDb, 'users/private-uid/albums/al-no-vis'), {
+    ownerUid: 'private-uid',
+    title: 'No visibility',
+  }))
+  await assertSucceeds(setDoc(doc(privateOwnerDb, 'users/private-uid/albums/al-2'), {
+    ownerUid: 'private-uid',
+    title: 'New album',
+    visibility: 'private',
+  }))
+  await assertSucceeds(setDoc(doc(privateOwnerDb, 'users/private-uid/albums/al-1/photos/ph-2'), {
+    albumId: 'al-1',
+    ownerUid: 'private-uid',
+    url: 'https://example.com/new.jpg',
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'users/private-uid/albums/al-1/photos/ph-3'), {
+    albumId: 'al-1',
+    ownerUid: 'attacker-uid',
+    url: 'https://example.com/fake.jpg',
+  }))
+  // A pal may leave a wall comment on the private profile; a stranger cannot.
+  await assertSucceeds(setDoc(doc(palDb, 'users/private-uid/comments/c-2'), {
+    authorUid: 'owner-uid',
+    body: 'Hello from a pal.',
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'users/private-uid/comments/c-3'), {
+    authorUid: 'attacker-uid',
+    body: 'Hello from a stranger.',
+  }))
+  await assertFails(setDoc(doc(guestDb, 'users/owner-uid/comments/c-4'), {
+    authorUid: 'guest-uid',
+    body: 'Guest comment.',
+  }))
+})
+
+test('the public album shelf lists only albums marked public', async () => {
+  const db = dbFor('attacker')
+  const listed = await assertSucceeds(getDocs(query(
+    collectionGroup(db, 'albums'),
+    where('visibility', '==', 'public'),
+  )))
+  const ids = listed.docs.map((row) => row.id)
+  assert.ok(ids.includes('al-public'))
+  assert.ok(!ids.includes('al-1'))
+  // A collection-group query must carry the visibility filter.
+  await assertFails(getDocs(collectionGroup(db, 'albums')))
+  // The moderation panel's recent-posts list reads across accounts as admin only.
+  await assertFails(getDocs(collectionGroup(db, 'profile_posts')))
+  await assertSucceeds(getDocs(collectionGroup(dbFor('claimAdmin'), 'profile_posts')))
+})
+
+test('the pal list follows showPals, and a pal link needs a request', async () => {
+  // showPals 'everyone': any signed-in account may read the list.
+  await assertSucceeds(getDoc(doc(dbFor('attacker'), 'users/owner-uid/pals/private-uid')))
+  await assertSucceeds(getDocs(collection(dbFor('attacker'), 'users/owner-uid/pals')))
+  // showPals 'pals': a pal and the owner read it, a stranger does not.
+  await assertSucceeds(getDoc(doc(dbFor('owner'), 'users/private-uid/pals/owner-uid')))
+  await assertSucceeds(getDoc(doc(dbFor('privateOwner'), 'users/private-uid/pals/owner-uid')))
+  await assertFails(getDoc(doc(dbFor('attacker'), 'users/private-uid/pals/owner-uid')))
+  await assertFails(getDocs(collection(dbFor('attacker'), 'users/private-uid/pals')))
+  // showPals 'nobody': even a pal cannot read it; the owner and admin can.
+  await assertSucceeds(getDoc(doc(dbFor('hiddenOwner'), 'users/hidden-uid/pals/owner-uid')))
+  await assertSucceeds(getDoc(doc(dbFor('claimAdmin'), 'users/hidden-uid/pals/owner-uid')))
+  await assertFails(getDoc(doc(dbFor('owner'), 'users/hidden-uid/pals/owner-uid')))
+  await assertFails(getDoc(doc(dbFor('anyone'), 'users/owner-uid/pals/private-uid')))
+
+  // A pal link is written only with a request behind it, and by one of the two.
+  await assertSucceeds(setDoc(doc(dbFor('attacker'), 'users/b-uid/pals/attacker-uid'), { at: 1 }))
+  await assertFails(updateDoc(doc(dbFor('attacker'), 'users/b-uid/pals/attacker-uid'), { at: 2 }))
+  await assertFails(deleteDoc(doc(dbFor('owner'), 'users/b-uid/pals/attacker-uid')))
+  await assertSucceeds(deleteDoc(doc(dbFor('attacker'), 'users/b-uid/pals/attacker-uid')))
+  await assertSucceeds(setDoc(doc(dbFor('attacker'), 'users/attacker-uid/pals/b-uid'), { at: 1 }))
+  await assertSucceeds(deleteDoc(doc(dbFor('memberB'), 'users/attacker-uid/pals/b-uid')))
+  // No request between hidden-uid and attacker-uid: no pal link either way.
+  await assertFails(setDoc(doc(dbFor('attacker'), 'users/hidden-uid/pals/attacker-uid'), { at: 1 }))
+  await assertFails(setDoc(doc(dbFor('attacker'), 'users/attacker-uid/pals/hidden-uid'), { at: 1 }))
+  await assertFails(setDoc(doc(dbFor('attacker'), 'users/attacker-uid/pals/attacker-uid'), { at: 1 }))
+  await assertFails(setDoc(doc(dbFor('attacker'), 'users/attacker-uid/pals/b-uid'), { at: 'today' }))
+  await assertFails(setDoc(doc(dbFor('attacker'), 'users/attacker-uid/pals/b-uid'), { at: 1, note: 'extra' }))
+})
+
+test('a DM keeps its two members, and a room only takes joiners', async () => {
+  const attackerDb = dbFor('attacker')
+  const memberDb = dbFor('memberB')
+  const ownerDb = dbFor('owner')
+
+  // Create: a DM takes its sorted pair as its id, two members, no visibility.
+  await assertSucceeds(setDoc(doc(attackerDb, 'conversations/attacker-uid__owner-uid'), {
+    kind: 'dm',
+    memberUids: ['attacker-uid', 'owner-uid'],
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'conversations/attacker-uid__guest-uid'), {
+    kind: 'dm',
+    memberUids: ['attacker-uid', 'owner-uid'],
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'conversations/attacker-uid__b-uid2'), {
+    kind: 'dm',
+    memberUids: ['attacker-uid', 'b-uid', 'owner-uid'],
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'conversations/attacker-uid__b-uid3'), {
+    kind: 'dm',
+    memberUids: ['attacker-uid', 'b-uid'],
+    visibility: 'public',
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'conversations/owner-uid__guest-uid'), {
+    kind: 'dm',
+    memberUids: ['owner-uid', 'guest-uid'],
+  }))
+  // A group needs a name and at least two members; a room must be public and
+  // start with its creator alone.
+  await assertFails(setDoc(doc(attackerDb, 'conversations/group_solo'), {
+    kind: 'group',
+    name: 'Solo',
+    memberUids: ['attacker-uid'],
+  }))
+  await assertSucceeds(setDoc(doc(attackerDb, 'conversations/group_crew'), {
+    kind: 'group',
+    name: 'Crew',
+    memberUids: ['attacker-uid', 'b-uid'],
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'conversations/room_closed'), {
+    kind: 'room',
+    visibility: 'private',
+    name: 'Closed',
+    memberUids: ['attacker-uid'],
+  }))
+  await assertFails(setDoc(doc(attackerDb, 'conversations/room_two'), {
+    kind: 'room',
+    visibility: 'public',
+    name: 'Two',
+    memberUids: ['attacker-uid', 'b-uid'],
+  }))
+  await assertSucceeds(setDoc(doc(attackerDb, 'conversations/room_open'), {
+    kind: 'room',
+    visibility: 'public',
+    name: 'Open',
+    memberUids: ['attacker-uid'],
+  }))
+
+  // Updates: a DM member may move the message fields, nothing about who is in it.
+  await assertSucceeds(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), {
+    lastBody: 'Hi there',
+    updatedAtMs: Date.now(),
+    unread: { 'attacker-uid': 1 },
+  }))
+  await assertFails(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), {
+    memberUids: ['attacker-uid', 'b-uid', 'owner-uid'],
+  }))
+  await assertFails(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), { kind: 'group' }))
+  await assertFails(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), { visibility: 'public' }))
+  await assertFails(updateDoc(doc(memberDb, 'conversations/attacker-uid__b-uid'), { lastBody: 'x'.repeat(141) }))
+  await assertFails(updateDoc(doc(ownerDb, 'conversations/attacker-uid__b-uid'), { lastBody: 'Not mine' }))
+  // A DM message is for its two members alone.
+  await assertSucceeds(getDoc(doc(memberDb, 'conversations/attacker-uid__b-uid/messages/m-1')))
+  await assertFails(getDoc(doc(ownerDb, 'conversations/attacker-uid__b-uid/messages/m-1')))
+  // A group member updates; a non-member does not; members and name stay put.
+  await assertSucceeds(updateDoc(doc(attackerDb, 'conversations/group_1'), {
+    lastBody: 'Hey',
+    updatedAtMs: Date.now(),
+  }))
+  await assertFails(updateDoc(doc(ownerDb, 'conversations/group_1'), { lastBody: 'Not mine' }))
+  await assertFails(updateDoc(doc(attackerDb, 'conversations/group_1'), {
+    memberUids: ['attacker-uid', 'b-uid', 'owner-uid'],
+  }))
+  await assertFails(updateDoc(doc(attackerDb, 'conversations/group_1'), { name: 'Renamed' }))
+
+  // A public room takes a joiner adding only themselves and their own rows.
+  await assertFails(updateDoc(doc(attackerDb, 'conversations/room_1'), {
+    memberUids: ['owner-uid', 'b-uid'],
+  }))
+  await assertFails(updateDoc(doc(attackerDb, 'conversations/room_1'), {
+    memberUids: ['owner-uid', 'attacker-uid'],
+    members: { 'attacker-uid': { displayName: 'Attacker' } },
+    box: { 'attacker-uid': 'inbox' },
+    unread: { 'attacker-uid': 0 },
+    name: 'Renamed',
+  }))
+  await assertFails(updateDoc(doc(attackerDb, 'conversations/room_1'), {
+    memberUids: ['owner-uid', 'attacker-uid'],
+    members: { 'attacker-uid': { displayName: 'Attacker' } },
+    box: { 'attacker-uid': 'inbox' },
+    unread: { 'owner-uid': 5, 'attacker-uid': 0 },
+  }))
+  await assertSucceeds(updateDoc(doc(attackerDb, 'conversations/room_1'), {
+    memberUids: ['owner-uid', 'attacker-uid'],
+    members: { 'attacker-uid': { displayName: 'Attacker' } },
+    box: { 'attacker-uid': 'inbox' },
+    unread: { 'attacker-uid': 0 },
+  }))
+  await assertFails(updateDoc(doc(attackerDb, 'conversations/room_1'), {
+    memberUids: ['owner-uid', 'attacker-uid', 'b-uid'],
+  }))
+  await assertFails(updateDoc(doc(attackerDb, 'conversations/room_1'), {
+    kind: 'group',
+    memberUids: ['owner-uid', 'attacker-uid'],
+  }))
 })
 
 test('activity is written as its actor and never edited', async () => {

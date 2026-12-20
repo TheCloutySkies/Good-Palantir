@@ -43,6 +43,8 @@ import { readVaultLock, setVaultUnlocked } from './vaultLock'
 import { accountHandle, accountNumber, personHandle, personNumber } from './accountIdentity'
 import { getModeVisibility, setModeVisibility } from './menuCatalog'
 import { deleteOwnedContent, subscribeConversations } from './socialData'
+import { loadPalIds, subscribePalIds } from './pals'
+import { syncAlbumVisibility } from '../social/socialApi'
 import PublicProfile from './PublicProfile'
 import './accounts.css'
 
@@ -303,6 +305,7 @@ export function AccountsProvider({ children }) {
         const token = await fbUser.getIdTokenResult()
         adminClaim = token?.claims?.admin === true
       } catch { adminClaim = false }
+      const pals = await loadPalIds(fbUser.uid)
       const profile = {
         uid: fbUser.uid,
         email: fbUser.email || null,
@@ -320,7 +323,8 @@ export function AccountsProvider({ children }) {
         visibility: stored.visibility === 'private' ? 'private' : 'public',
         searchable: stored.searchable !== false,
         showPals: ['everyone', 'pals', 'nobody'].includes(stored.showPals) ? stored.showPals : 'everyone',
-        pals: Array.isArray(stored.pals) ? stored.pals.slice(0, 200) : [],
+        // The pal list now lives in users/{uid}/pals, one document per pal.
+        pals,
         anonymous: Boolean(fbUser.isAnonymous),
         provider: signInProvider(fbUser),
         isAdmin: adminClaim,
@@ -351,6 +355,9 @@ export function AccountsProvider({ children }) {
           handle: profile.handle,
           accountNumber: profile.accountNumber,
           discoverable: profile.discoverable,
+          visibility: profile.visibility,
+          searchable: profile.searchable,
+          showPals: profile.showPals,
           anonymous: profile.anonymous,
           provider: profile.provider,
           updatedAt: serverTimestamp(),
@@ -410,6 +417,16 @@ export function AccountsProvider({ children }) {
     })
   }, [user?.uid])
 
+  useEffect(() => {
+    const uidValue = user?.uid
+    if (!firebaseReady || !uidValue) return undefined
+    // The viewer's own pal list stays live under users/{uid}/pals, so accepting
+    // or removing a pal updates the account state everywhere it is read.
+    return subscribePalIds(uidValue, (ids) => {
+      setUser((current) => (current && current.uid === uidValue ? { ...current, pals: ids } : current))
+    })
+  }, [user?.uid])
+
   const openLocalUser = useCallback((profile) => {
     setLocal((current) => ({ ...current, user: profile }))
     setUser(profile)
@@ -437,6 +454,9 @@ export function AccountsProvider({ children }) {
         handle: accountHandle(cred.user.uid),
         accountNumber: accountNumber(cred.user.uid),
         provider: 'password',
+        visibility: 'public',
+        searchable: true,
+        showPals: 'everyone',
         createdAt: serverTimestamp(),
         createdAtMs: Date.now(),
         updatedAt: serverTimestamp(),
@@ -517,6 +537,9 @@ export function AccountsProvider({ children }) {
         handle: accountHandle(cred.user.uid),
         accountNumber: accountNumber(cred.user.uid),
         discoverable: false,
+        visibility: 'public',
+        searchable: true,
+        showPals: 'everyone',
         anonymous: true,
         provider: 'anonymous',
         createdAt: serverTimestamp(),
@@ -589,6 +612,11 @@ export function AccountsProvider({ children }) {
         payload.modeVisibility = patch.modeVisibility || getModeVisibility()
       }
       await setDoc(doc(f.db, 'users', user.uid), payload, { merge: true })
+      // Album visibility is copied onto each album so the album shelf can read
+      // public albums across accounts; keep the copies in step with the profile.
+      if (Object.prototype.hasOwnProperty.call(patch, 'visibility')) {
+        syncAlbumVisibility(user.uid, next.visibility).catch(() => {})
+      }
       return { ok: true }
     } catch (error) {
       return { ok: false, error: friendlyAuthError(error) }

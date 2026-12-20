@@ -57,6 +57,7 @@ import {
   subscribeBulletins,
   subscribeProfile,
   subscribeProfileComments,
+  subscribePublicAlbums,
   subscribeStatuses,
   updateSocialProfile,
 } from '../features/social/socialApi'
@@ -393,7 +394,9 @@ export default function MobileBulletinNative() {
       const handle = p.handle || base.handle || ''
       const isSelf = Boolean(me?.uid && p.uid === me.uid)
       const pals = Array.isArray(p.pals) ? p.pals : []
-      const isPal = Boolean(me?.uid && pals.includes(me.uid))
+      // The viewer's own pal list is readable even when this profile hides
+      // its list, so it decides whether the viewer is one of its pals.
+      const isPal = Boolean(me?.uid && (pals.includes(me.uid) || (me?.pals || []).includes(p.uid)))
       const locked = p.visibility === 'private' && !isSelf && !isPal
       const showPals = isSelf || p.showPals === 'everyone' || (p.showPals === 'pals' && isPal)
       const topKey = (p.topFriends || []).join(',')
@@ -492,7 +495,7 @@ export default function MobileBulletinNative() {
         const me = userRef.current
         if (!p) return false
         const isSelf = Boolean(me?.uid && p.uid === me.uid)
-        const isPal = Boolean(me?.uid && (p.pals || []).includes(me.uid))
+        const isPal = Boolean(me?.uid && ((p.pals || []).includes(me.uid) || (me?.pals || []).includes(p.uid)))
         return p.visibility === 'private' && !isSelf && !isPal
       }
       list.stopProfileStatuses = subscribeStatuses(target, (rows) => {
@@ -519,7 +522,7 @@ export default function MobileBulletinNative() {
       raw.current.album = raw.current.albums.find((row) => row.id === target) || null
       if (target) {
         const list = currentStops()
-        list.stopPhotos = subscribeAlbumPhotos(target, (rows) => {
+        list.stopPhotos = subscribeAlbumPhotos(raw.current.album?.ownerUid || '', target, (rows) => {
           if (!alive.current || state.current.albumId !== target) return
           raw.current.photos = Array.isArray(rows) ? rows : []
           state.current.photos = raw.current.photos
@@ -650,7 +653,7 @@ export default function MobileBulletinNative() {
       state.current.bulletins = raw.current.bulletins.map((row, index) => plainBulletin(row, userRef.current?.uid, index))
       push()
     })
-    list.stopAlbums = subscribeAlbums(null, (rows) => {
+    list.stopAlbums = subscribePublicAlbums((rows) => {
       if (!alive.current) return
       raw.current.albums = Array.isArray(rows) ? rows : []
       state.current.albums = raw.current.albums.map((row, index) => plainAlbum(row, userRef.current?.uid, index))
@@ -876,6 +879,7 @@ export default function MobileBulletinNative() {
           author: me,
           title: event.title,
           description: event.description,
+          visibility: me.visibility === 'private' ? 'private' : 'public',
         })
         state.current.busy = false
         if (!result?.ok) fail(result?.error || 'Could not create the album.')

@@ -91,7 +91,7 @@ export default function ModerationPanel() {
         <Row key={post.id} title={post.body?.slice(0, 80) || 'Reply'} meta={post.authorName || ''} onDelete={() => run(() => deletePublicDoc('posts', post.id), 'Reply deleted.')} />
       ))}
       {profiles.slice(0, 12).map((post) => (
-        <Row key={post.id} title={post.title || 'Profile post'} meta={post.ownerName || post.authorName || ''} onDelete={() => run(() => deletePublicDoc('profile_posts', post.id), 'Profile post deleted.')} />
+        <Row key={post.id} title={post.title || 'Profile post'} meta={post.ownerName || post.authorName || ''} onDelete={() => run(() => deletePublicDoc('profile_posts', post.id, post.ownerUid), 'Profile post deleted.')} />
       ))}
     </section>
   )

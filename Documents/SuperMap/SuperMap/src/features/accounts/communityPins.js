@@ -1,5 +1,6 @@
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   getDoc,
@@ -202,23 +203,36 @@ async function deleteQuery(firestore, name, field, value) {
   return snap.size
 }
 
+async function deleteSubcollection(firestore, ...path) {
+  const snap = await getDocs(collection(firestore, ...path))
+  await Promise.all(snap.docs.map((row) => deleteDoc(row.ref)))
+  return snap.size
+}
+
 export async function wipePublicContent(targetUid) {
   if (!targetUid) return { ok: false, error: 'Pick an account first.' }
   const firestore = db()
   if (!firestore) return { ok: false, error: 'Wiping public posts needs the live account database.' }
+  // Profile posts live under the account now, so the wipe walks the
+  // subcollection directly instead of querying by ownerUid across the top level.
+  const profilePosts = await deleteSubcollection(firestore, 'users', targetUid, 'profile_posts')
   const counts = await Promise.all([
     deleteQuery(firestore, 'community_pins', 'ownerUid', targetUid),
     deleteQuery(firestore, 'threads', 'authorUid', targetUid),
     deleteQuery(firestore, 'posts', 'authorUid', targetUid),
-    deleteQuery(firestore, 'profile_posts', 'ownerUid', targetUid),
   ])
-  return { ok: true, removed: counts.reduce((sum, n) => sum + n, 0) }
+  return { ok: true, removed: profilePosts + counts.reduce((sum, n) => sum + n, 0) }
 }
 
-export async function deletePublicDoc(collectionName, id) {
+export async function deletePublicDoc(collectionName, id, ownerUid = '') {
   if (!id) return { ok: false }
   const firestore = db()
   if (!firestore) return { ok: false, error: 'This needs the live account database.' }
+  if (collectionName === 'profile_posts') {
+    if (!ownerUid) return { ok: false, error: 'That post has no owner.' }
+    await deleteDoc(doc(firestore, 'users', ownerUid, 'profile_posts', id))
+    return { ok: true }
+  }
   await deleteDoc(doc(firestore, collectionName, id))
   return { ok: true }
 }
@@ -244,7 +258,9 @@ export function subscribeRecentPosts(cb) {
 export function subscribeRecentProfilePosts(cb) {
   const firestore = db()
   if (!firestore) return () => {}
-  const q = query(collection(firestore, 'profile_posts'), orderBy('createdAtMs', 'desc'), limit(40))
+  // Collection-group read over `users/{uid}/profile_posts`; the rule only
+  // answers for an admin, which is where this panel is shown.
+  const q = query(collectionGroup(firestore, 'profile_posts'), orderBy('createdAtMs', 'desc'), limit(40))
   return onSnapshot(q, (snap) => {
     cb(snap.docs.map((row) => ({ id: row.id, ...row.data() })))
   }, () => cb([]))

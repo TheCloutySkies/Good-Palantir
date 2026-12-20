@@ -243,6 +243,7 @@ export async function openDirectConversation({ from, to }) {
     return { ok: true, id }
   }
   await setDoc(doc(firestore, 'conversations', id), {
+    kind: 'dm',
     memberUids,
     members,
     updatedAtMs: now,
@@ -588,7 +589,7 @@ export function subscribeProfilePosts(ownerUid, cb) {
     )
   }
   const q = query(
-    collection(firestore, 'profile_posts'),
+    collection(firestore, 'users', ownerUid, 'profile_posts'),
     where('ownerUid', '==', ownerUid),
     orderBy('createdAtMs', 'desc'),
     limit(50),
@@ -626,13 +627,14 @@ export async function createProfilePost(author, item) {
     writeStore(store)
     return { ok: true, id: post.id }
   }
-  await setDoc(doc(firestore, 'profile_posts', post.id), { ...post, createdAt: serverTimestamp() })
+  await setDoc(doc(firestore, 'users', author.uid, 'profile_posts', post.id), { ...post, createdAt: serverTimestamp() })
   return { ok: true, id: post.id }
 }
 
 export async function deleteProfilePost(post) {
   const id = post?.id
-  if (!id) return { ok: false }
+  const ownerUid = String(post?.ownerUid || '')
+  if (!id || !ownerUid) return { ok: false }
   const firestore = db()
   if (!firestore) {
     const store = readStore()
@@ -640,9 +642,10 @@ export async function deleteProfilePost(post) {
     writeStore(store)
     return { ok: true }
   }
-  const children = await getDocs(query(collection(firestore, 'profile_posts'), where('parentId', '==', id)))
+  const posts = collection(firestore, 'users', ownerUid, 'profile_posts')
+  const children = await getDocs(query(posts, where('parentId', '==', id)))
   await Promise.all(children.docs.map((row) => deleteDoc(row.ref)))
-  await deleteDoc(doc(firestore, 'profile_posts', id))
+  await deleteDoc(doc(firestore, 'users', ownerUid, 'profile_posts', id))
   return { ok: true }
 }
 
@@ -666,10 +669,27 @@ export async function searchDiscoverableUsers(text) {
   const firestore = db()
   if (!firestore || !needle) return []
   const readDocs = (request) => request.catch(() => ({ docs: [] }))
-  const listed = readDocs(getDocs(query(collection(firestore, 'users'), where('discoverable', '==', true), limit(60))))
-  const exactName = readDocs(getDocs(query(collection(firestore, 'users'), where('displayName', '==', raw), limit(8))))
+  // The users list rule only lists accounts with `searchable == true`, so each
+  // query carries that filter; the directory is not readable (or listable) without it.
+  const listed = readDocs(getDocs(query(
+    collection(firestore, 'users'),
+    where('searchable', '==', true),
+    where('discoverable', '==', true),
+    limit(60),
+  )))
+  const exactName = readDocs(getDocs(query(
+    collection(firestore, 'users'),
+    where('searchable', '==', true),
+    where('displayName', '==', raw),
+    limit(8),
+  )))
   const exactHandle = raw.startsWith('@')
-    ? readDocs(getDocs(query(collection(firestore, 'users'), where('handle', '==', raw), limit(8))))
+    ? readDocs(getDocs(query(
+      collection(firestore, 'users'),
+      where('searchable', '==', true),
+      where('handle', '==', raw),
+      limit(8),
+    )))
     : Promise.resolve({ docs: [] })
   const [listedSnap, nameSnap, handleSnap] = await Promise.all([listed, exactName, exactHandle])
   const byId = new Map()
@@ -1338,10 +1358,27 @@ export async function deleteOwnedContent(ownerUid) {
     writeStore(store)
     return
   }
-  const posts = await getDocs(query(collection(firestore, 'profile_posts'), where('ownerUid', '==', ownerUid)))
-  await Promise.all(posts.docs.map((row) => deleteDoc(row.ref)))
-  const saved = await getDocs(query(collection(firestore, 'saved_items'), where('ownerUid', '==', ownerUid)))
-  await Promise.all(saved.docs.map((row) => deleteDoc(row.ref)))
+  // The profile's posts, albums, photos and wall comments live under the user
+  // document, so they are removed here with it, together with the pal links on
+  // both sides of every pair.
+  const owned = collection(firestore, 'users', ownerUid, 'profile_posts')
+  const posts = await getDocs(owned).catch(() => null)
+  await Promise.all((posts?.docs || []).map((row) => deleteDoc(row.ref).catch(() => {})))
+  const comments = await getDocs(collection(firestore, 'users', ownerUid, 'comments')).catch(() => null)
+  await Promise.all((comments?.docs || []).map((row) => deleteDoc(row.ref).catch(() => {})))
+  const albums = await getDocs(collection(firestore, 'users', ownerUid, 'albums')).catch(() => null)
+  for (const album of albums?.docs || []) {
+    const photos = await getDocs(collection(firestore, 'users', ownerUid, 'albums', album.id, 'photos')).catch(() => null)
+    await Promise.all((photos?.docs || []).map((row) => deleteDoc(row.ref).catch(() => {})))
+    await deleteDoc(album.ref).catch(() => {})
+  }
+  const pals = await getDocs(collection(firestore, 'users', ownerUid, 'pals')).catch(() => null)
+  for (const pal of pals?.docs || []) {
+    await deleteDoc(doc(firestore, 'users', pal.id, 'pals', ownerUid)).catch(() => {})
+    await deleteDoc(pal.ref).catch(() => {})
+  }
+  const saved = await getDocs(query(collection(firestore, 'saved_items'), where('ownerUid', '==', ownerUid))).catch(() => null)
+  await Promise.all((saved?.docs || []).map((row) => deleteDoc(row.ref).catch(() => {})))
   await deleteDoc(doc(firestore, 'users', ownerUid)).catch(() => {})
 }
 

@@ -20,9 +20,9 @@ export function AlbumPhotos({ album, viewer, canEdit = false, onBack, showToast 
   const [fileInputKey, setFileInputKey] = useState(0)
 
   useEffect(() => {
-    if (!album?.id) return undefined
-    return subscribeAlbumPhotos(album.id, setPhotos)
-  }, [album?.id])
+    if (!album?.id || !album?.ownerUid) return undefined
+    return subscribeAlbumPhotos(album.ownerUid, album.id, setPhotos)
+  }, [album?.ownerUid, album?.id])
 
   async function upload(event) {
     event.preventDefault()

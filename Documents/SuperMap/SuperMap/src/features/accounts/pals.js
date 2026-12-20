@@ -2,14 +2,14 @@
  * Palantir Pals: a small friend graph on the account database.
  *
  * A request is one `friend_requests` document keyed by the pair of uids, with
- * the sender recorded, so a pair can never have two pending requests. Accepting
- * writes each uid into the other's `users/{uid}.pals` array in one batch; the
- * rules only let the recipient accept or decline, and only the two parties read
- * the request.
+ * the sender recorded, so a pair can never have two pending requests. A pal is
+ * one `users/{uid}/pals/{palUid}` document: accepting writes both sides of the
+ * pair, and the rules only let either account take the link off. The subcollection
+ * path carries the uid, so the rules can prove a pal list read for `showPals`.
  */
 import {
-  arrayRemove, arrayUnion, collection, deleteDoc, doc, getDoc, onSnapshot,
-  query, setDoc, updateDoc, where,
+  collection, deleteDoc, doc, getDoc, getDocs, onSnapshot,
+  query, setDoc, where,
 } from 'firebase/firestore'
 import { getAccountsFirebase } from './firebaseClient'
 
@@ -52,8 +52,9 @@ export async function answerRequest(request, accept) {
       await deleteDoc(doc(store, 'friend_requests', request.id))
       return { ok: true }
     }
-    await setDoc(doc(store, 'users', request.fromUid), { pals: arrayUnion(request.toUid) }, { merge: true })
-    await setDoc(doc(store, 'users', request.toUid), { pals: arrayUnion(request.fromUid) }, { merge: true })
+    const now = Date.now()
+    await setDoc(doc(store, 'users', request.fromUid, 'pals', request.toUid), { at: now })
+    await setDoc(doc(store, 'users', request.toUid, 'pals', request.fromUid), { at: now })
     await deleteDoc(doc(store, 'friend_requests', request.id))
     return { ok: true }
   } catch (error) {
@@ -65,8 +66,8 @@ export async function removePal(uid, palUid) {
   const store = db()
   if (!store || !uid || !palUid) return { ok: false, error: 'No pal.' }
   try {
-    await updateDoc(doc(store, 'users', uid), { pals: arrayRemove(palUid) })
-    await updateDoc(doc(store, 'users', palUid), { pals: arrayRemove(uid) })
+    await deleteDoc(doc(store, 'users', uid, 'pals', palUid))
+    await deleteDoc(doc(store, 'users', palUid, 'pals', uid))
     return { ok: true }
   } catch (error) {
     return { ok: false, error: error.message || 'Could not remove that pal.' }
@@ -97,6 +98,30 @@ export function subscribeSentRequests(uid, cb) {
   return onSnapshot(q, (snap) => {
     cb(snap.docs.map((row) => ({ id: row.id, ...row.data() })))
   }, () => cb([]))
+}
+
+/** The uids on one account's pal list, live. Hidden lists answer empty. */
+export function subscribePalIds(uid, cb) {
+  const store = db()
+  if (!store || !uid) {
+    cb([])
+    return () => {}
+  }
+  return onSnapshot(collection(store, 'users', uid, 'pals'), (snap) => {
+    cb(snap.docs.map((row) => String(row.id)).filter(Boolean).sort())
+  }, () => cb([]))
+}
+
+/** One read of a pal list, for the sign-in snapshot. */
+export async function loadPalIds(uid) {
+  const store = db()
+  if (!store || !uid) return []
+  try {
+    const snap = await getDocs(collection(store, 'users', uid, 'pals'))
+    return snap.docs.map((row) => String(row.id)).filter(Boolean).sort()
+  } catch {
+    return []
+  }
 }
 
 /** The people on this account's pal list, newest profile data included. */

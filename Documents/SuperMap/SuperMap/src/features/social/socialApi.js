@@ -9,6 +9,7 @@
  */
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   getDocs,
@@ -25,6 +26,7 @@ import {
 import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage'
 import { getAccountsFirebase } from '../accounts/firebaseClient'
 import { loadUserProfile, deleteProfilePost } from '../accounts/socialData'
+import { subscribePalIds } from '../accounts/pals'
 import { personHandle } from '../accounts/accountIdentity'
 
 const LOCAL_KEY = 'supermap.social.platform.v1'
@@ -198,9 +200,27 @@ export function subscribeProfile(uidValue, cb) {
     listeners.add(run)
     return () => listeners.delete(run)
   }
-  return onSnapshot(doc(store, 'users', uidValue), (snap) => {
-    cb(plainProfile(snap.exists() ? { uid: snap.id, ...snap.data() } : {}, uidValue))
-  }, () => cb(plainProfile({}, uidValue)))
+  // The pal list lives in a subcollection now, so a profile is two listeners:
+  // the profile document itself and the pals under it. The rule on the pal
+  // list answers empty when the list is hidden, which is also what a viewer
+  // outside the list should see.
+  let latest = {}
+  const emit = () => cb(plainProfile(latest, uidValue))
+  const stopPosts = onSnapshot(doc(store, 'users', uidValue), (snap) => {
+    latest = snap.exists() ? { uid: snap.id, ...snap.data() } : {}
+    emit()
+  }, () => {
+    latest = {}
+    emit()
+  })
+  const stopPals = subscribePalIds(uidValue, (ids) => {
+    latest = { ...latest, pals: ids }
+    emit()
+  })
+  return () => {
+    stopPosts()
+    stopPals()
+  }
 }
 
 export async function updateSocialProfile(user, patch) {
@@ -528,16 +548,31 @@ export function subscribeAlbums(ownerUid, cb) {
       .filter((row) => !ownerUid || row.ownerUid === ownerUid)
       .sort(byNewest), cb)
   }
-  const base = collection(store, 'albums')
-  const q = ownerUid
-    ? query(base, where('ownerUid', '==', ownerUid), orderBy('createdAtMs', 'desc'), limit(40))
-    : query(base, orderBy('createdAtMs', 'desc'), limit(60))
+  if (!ownerUid) return subscribePublicAlbums(cb)
+  const q = query(collection(store, 'users', ownerUid, 'albums'), orderBy('createdAtMs', 'desc'), limit(40))
   return onSnapshot(q, (snap) => {
     cb(snap.docs.map((row) => ({ id: row.id, ...row.data() })))
   }, () => cb([]))
 }
 
-export async function createAlbum({ author, title, description = '' }) {
+/** Every public album across accounts, for the Social tab's album shelf. */
+export function subscribePublicAlbums(cb) {
+  const store = db()
+  if (!store) return subscribeLocal((local) => local.albums
+    .filter((row) => row.visibility !== 'private')
+    .sort(byNewest), cb)
+  const q = query(
+    collectionGroup(store, 'albums'),
+    where('visibility', '==', 'public'),
+    orderBy('createdAtMs', 'desc'),
+    limit(60),
+  )
+  return onSnapshot(q, (snap) => {
+    cb(snap.docs.map((row) => ({ id: row.id, ...row.data() })))
+  }, () => cb([]))
+}
+
+export async function createAlbum({ author, title, description = '', visibility = 'public' }) {
   const refusal = guestRefusal(author)
   if (refusal) return { ok: false, error: refusal }
   const name = clampText(title, 100)
@@ -548,6 +583,9 @@ export async function createAlbum({ author, title, description = '' }) {
     ownerName: author.displayName || 'Member',
     title: name,
     description: clampText(description, 400),
+    // Copied from the profile at creation so the collection-group rule can
+    // let the album shelf read public albums without reading the owner.
+    visibility: visibility === 'private' ? 'private' : 'public',
     createdAtMs: Date.now(),
   }
   const store = db()
@@ -559,7 +597,7 @@ export async function createAlbum({ author, title, description = '' }) {
     return { ok: true, id: row.id }
   }
   try {
-    await setDoc(doc(store, 'albums', row.id), { ...row, createdAt: serverTimestamp() })
+    await setDoc(doc(store, 'users', author.uid, 'albums', row.id), { ...row, createdAt: serverTimestamp() })
   } catch (error) {
     return { ok: false, error: error.message || 'Could not create the album.' }
   }
@@ -568,7 +606,7 @@ export async function createAlbum({ author, title, description = '' }) {
 }
 
 export async function deleteAlbum(album) {
-  if (!album?.id) return { ok: false }
+  if (!album?.id || !album?.ownerUid) return { ok: false }
   const store = db()
   if (!store) {
     const local = readLocal()
@@ -578,25 +616,29 @@ export async function deleteAlbum(album) {
     return { ok: true }
   }
   try {
-    const snaps = await getDocs(collection(store, 'albums', album.id, 'photos'))
+    const snaps = await getDocs(collection(store, 'users', album.ownerUid, 'albums', album.id, 'photos'))
     await Promise.all(snaps.docs.map(async (row) => {
       const data = row.data()
       const cloud = storage()
       if (cloud && data.path) await deleteObject(ref(cloud, data.path)).catch(() => {})
       await deleteDoc(row.ref).catch(() => {})
     }))
-    await deleteDoc(doc(store, 'albums', album.id)).catch(() => {})
+    await deleteDoc(doc(store, 'users', album.ownerUid, 'albums', album.id)).catch(() => {})
   } catch { /* the album delete still stands */ }
   return { ok: true }
 }
 
-export function subscribeAlbumPhotos(albumId, cb) {
+export function subscribeAlbumPhotos(ownerUid, albumId, cb) {
   if (!albumId) return () => {}
   const store = db()
   if (!store) {
     return subscribeLocal((local) => local.photos.filter((row) => row.albumId === albumId).sort(byOldest), cb)
   }
-  const q = query(collection(store, 'albums', albumId, 'photos'), orderBy('createdAtMs', 'asc'), limit(100))
+  if (!ownerUid) {
+    cb([])
+    return () => {}
+  }
+  const q = query(collection(store, 'users', ownerUid, 'albums', albumId, 'photos'), orderBy('createdAtMs', 'asc'), limit(100))
   return onSnapshot(q, (snap) => {
     cb(snap.docs.map((row) => ({ id: row.id, ...row.data() })))
   }, () => cb([]))
@@ -627,7 +669,7 @@ export async function addAlbumPhoto({ album, author, file, caption = '' }) {
     return { ok: true, id: row.id }
   }
   try {
-    await setDoc(doc(store, 'albums', album.id, 'photos', row.id), { ...row, createdAt: serverTimestamp() })
+    await setDoc(doc(store, 'users', author.uid, 'albums', album.id, 'photos', row.id), { ...row, createdAt: serverTimestamp() })
   } catch (error) {
     return { ok: false, error: error.message || 'Could not save the photo.' }
   }
@@ -636,7 +678,7 @@ export async function addAlbumPhoto({ album, author, file, caption = '' }) {
 }
 
 export async function deleteAlbumPhoto(photo) {
-  if (!photo?.albumId || !photo?.id) return { ok: false }
+  if (!photo?.albumId || !photo?.id || !photo?.ownerUid) return { ok: false }
   const store = db()
   const cloud = storage()
   if (!store) {
@@ -646,8 +688,19 @@ export async function deleteAlbumPhoto(photo) {
     return { ok: true }
   }
   if (cloud && photo.path) await deleteObject(ref(cloud, photo.path)).catch(() => {})
-  await deleteDoc(doc(store, 'albums', photo.albumId, 'photos', photo.id)).catch(() => {})
+  await deleteDoc(doc(store, 'users', photo.ownerUid, 'albums', photo.albumId, 'photos', photo.id)).catch(() => {})
   return { ok: true }
+}
+
+/** Keep every album's copied visibility equal to the profile's own setting. */
+export async function syncAlbumVisibility(ownerUid, visibility) {
+  const store = db()
+  if (!store || !ownerUid) return
+  const next = visibility === 'private' ? 'private' : 'public'
+  try {
+    const snaps = await getDocs(collection(store, 'users', ownerUid, 'albums'))
+    await Promise.all(snaps.docs.map((row) => updateDoc(row.ref, { visibility: next }).catch(() => {})))
+  } catch { /* albums keep their old visibility until the next change */ }
 }
 
 // MARK: - Status updates
@@ -658,7 +711,7 @@ export function subscribeStatuses(ownerUid, cb) {
   if (!store) {
     return subscribeLocal((local) => local.statuses.filter((row) => row.ownerUid === ownerUid).sort(byNewest), cb)
   }
-  const q = query(collection(store, 'profile_posts'), where('ownerUid', '==', ownerUid), orderBy('createdAtMs', 'desc'), limit(50))
+  const q = query(collection(store, 'users', ownerUid, 'profile_posts'), orderBy('createdAtMs', 'desc'), limit(50))
   return onSnapshot(q, (snap) => {
     cb(snap.docs
       .map((row) => ({ id: row.id, ...row.data() }))
@@ -684,20 +737,23 @@ export async function createStatus({ author, body }) {
     parentId: null,
     createdAtMs: Date.now(),
   }
+  // A private profile's status is for the owner and pals only, so its text
+  // stays out of the public activity feed. The type alone says a status went up.
+  const activityText = author.visibility === 'private' ? 'posted a status' : `posted a status: ${text.slice(0, 80)}`
   const store = db()
   if (!store) {
     const local = readLocal()
     local.statuses = [row, ...local.statuses]
     writeLocal(local)
-    logActivity({ actor: author, type: 'status', text: `posted a status: ${text.slice(0, 80)}`, targetId: row.id, targetType: 'status' })
+    logActivity({ actor: author, type: 'status', text: activityText, targetId: row.id, targetType: 'status' })
     return { ok: true, id: row.id }
   }
   try {
-    await setDoc(doc(store, 'profile_posts', row.id), { ...row, createdAt: serverTimestamp() })
+    await setDoc(doc(store, 'users', author.uid, 'profile_posts', row.id), { ...row, createdAt: serverTimestamp() })
   } catch (error) {
     return { ok: false, error: error.message || 'Could not post the status.' }
   }
-  logActivity({ actor: author, type: 'status', text: `posted a status: ${text.slice(0, 80)}`, targetId: row.id, targetType: 'status' })
+  logActivity({ actor: author, type: 'status', text: activityText, targetId: row.id, targetType: 'status' })
   return { ok: true, id: row.id }
 }
 
