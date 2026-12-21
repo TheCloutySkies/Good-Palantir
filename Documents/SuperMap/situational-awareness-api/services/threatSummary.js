@@ -284,10 +284,59 @@ function trimSummaryForTitle(rawTitle, rawSummary, title) {
   return raw
 }
 
+function clipWords(value, max = 180) {
+  const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+  if (text.length <= max) return text
+  const cut = text.slice(0, max)
+  const boundary = cut.lastIndexOf(' ')
+  const out = (boundary > max * 0.55 ? cut.slice(0, boundary) : cut).replace(/[\s,;:–—-]+$/, '')
+  return `${out}…`
+}
+
+const LOW_SIGNAL_TITLE = /\b(moomoo|tech rotation|stock market|stock futures|shares (rise|fall|jump|slip)|price target|earnings call|market wrap|bitcoin|ethereum|crypto|altcoin|dow jones|s&p 500|nasdaq|futures)\b/i
+const OPINION_TITLE = /\b(opinion|analysis|column|commentary|explainer|what to know|the case for|the case against)\b/i
+const OPINION_START = /^(sometimes|why |how |beware|ask )/i
+const EVENT_WORDS = /\b(strike|strikes|striking|attack|attacks|attacked|killed|dead|deaths|missile|missiles|drone|drones|troops|forces|invasion|explosion|explosions|blast|shelling|offensive|seized|captured|evacuat\w*|earthquake|hurricane|typhoon|wildfire|flood\w*|tsunami|sanction\w*|ceasefire|summit|election|protest\w*|clash\w*|frontline|nuclear|warship|tanker|refinery|pipeline|outage|breach|ransomware|airstrike|airstrikes)\b/i
+
+function isLowSignal(item) {
+  const title = cleanText(item?.title || '', 300)
+  if (!title || title.length < 24) return true
+  const score = Number(item?.risk_score) || 1
+  const source = String(item?.source || '').toLowerCase()
+  if ((OPINION_TITLE.test(title) || OPINION_START.test(title)) && (source === 'x' || score < 4)) return true
+  if (LOW_SIGNAL_TITLE.test(title) && score < 4) return true
+  return false
+}
+
+function digestScore(item) {
+  const title = String(item?.title || '')
+  let score = (Number(item?.risk_score) || 1) * 10
+  if (EVENT_WORDS.test(title)) score += 6
+  if (String(item?.source || '').toLowerCase() !== 'x') score += 2
+  score += Math.min(2, String(item?.description || '').length / 120)
+  if (isLowSignal(item)) score -= 100
+  return score
+}
+
+function headlineSentence(value) {
+  const text = clipWords(cleanText(value, 240), 160).replace(/[\s,;:–—-]+$/, '')
+  if (!text) return ''
+  return /[.!?]$/.test(text) ? text : `${text}.`
+}
+
+function topRisksFrom(articles) {
+  return [...articles]
+    .filter((a) => (Number(a.risk_score) || 1) >= HIGH_RISK_MIN && !isLowSignal(a))
+    .sort((a, b) => digestScore(b) - digestScore(a))
+    .slice(0, 5)
+    .map((a) => ({ title: a.title, risk_score: a.risk_score, source: a.source }))
+}
+
 function buildHighlight(item, index) {
-  const rawTitle = cleanText(item.title, 200)
+  const rawTitle = clipWords(cleanText(item.title, 260), 170)
   if (!rawTitle) return null
-  const rawSummary = cleanText(item.description || item.summary || item.content || '', 320)
+  const rawSummary = clipWords(cleanText(item.description || item.summary || item.content || '', 420), 220)
   const combined = `${rawTitle} ${rawSummary}`
   let place = ''
   try {
@@ -296,7 +345,7 @@ function buildHighlight(item, index) {
   const score = Number(item.risk_score) || 1
   const source = String(item.source || '').trim()
   const url = String(item.link || item.url || item.sourceUrl || '').trim()
-  const title = rawTitle.length > 170 ? `${rawTitle.slice(0, 167)}…` : rawTitle
+  const title = rawTitle
   const summary = trimSummaryForTitle(rawTitle, rawSummary, title)
   const why = [
     score >= 4 ? `High-risk item (${score}/5)` : `Risk score ${score}/5`,
@@ -319,7 +368,9 @@ function buildHighlight(item, index) {
 /** Rank concrete, distinct developments for the digest and cards. */
 function buildHighlights(articles, max = 5) {
   const seen = new Set()
-  const ranked = [...articles].sort((a, b) => (Number(b.risk_score) || 1) - (Number(a.risk_score) || 1))
+  const eligible = articles.filter((item) => !isLowSignal(item))
+  const pool = eligible.length ? eligible : articles
+  const ranked = [...pool].sort((a, b) => digestScore(b) - digestScore(a))
   const out = []
   for (const item of ranked) {
     const highlight = buildHighlight(item, out.length)
@@ -335,7 +386,8 @@ function buildHighlights(articles, max = 5) {
 
 function fallbackSummaryFromTitles(articles) {
   const ranked = prioritizeForPrompt(articles)
-  const agg = aggregateThreatFromScores(ranked)
+  const signalArticles = ranked.filter((item) => !isLowSignal(item))
+  const agg = aggregateThreatFromScores(signalArticles.length ? signalArticles : ranked)
   if (ranked.length === 0) {
     return {
       summary: 'No scored events landed in the last 24 hours yet. The feeds and the map continue to fill the record.',
@@ -354,24 +406,30 @@ function fallbackSummaryFromTitles(articles) {
     placeCounts.set(item.place, (placeCounts.get(item.place) || 0) + 1)
   }
   const places = [...placeCounts.entries()].sort((a, b) => b[1] - a[1]).map(([place]) => place)
-  const bullets = highlights.slice(0, 4).map((row) => (
-    `${row.title}${row.summary ? ` — ${row.summary.slice(0, 170)}` : ''} (${row.source || 'source'}${row.risk_score >= 4 ? `, risk ${row.risk_score}/5` : ''})`
-  ))
-  const parts = []
+  const paragraphs = []
   const lead = highlights[0]
   if (lead) {
-    parts.push(`${lead.title}${lead.source ? `, reported by ${lead.source}` : ''}, is the strongest development in the current record.${lead.summary ? ` ${lead.summary}` : ''}`)
+    const meta = [
+      lead.source ? `Source: ${lead.source}` : '',
+      lead.risk_score >= 4 ? `risk ${lead.risk_score}/5` : '',
+      lead.place || '',
+    ].filter(Boolean).join(' · ')
+    paragraphs.push(`${headlineSentence(lead.title)}${meta ? ` (${meta})` : ''}`)
   }
-  const second = highlights.find((row) => row.id !== lead?.id && row.title !== lead?.title)
-  if (second) {
-    parts.push(`${second.title}${second.source ? ` (${second.source})` : ''} is the next thread to watch.${second.summary ? ` ${second.summary}` : ''}`)
+  for (const row of highlights.slice(1, 3)) {
+    if (!row || row.id === lead?.id) continue
+    const title = clipWords(cleanText(row.title, 240), 160).replace(/[.!?\s]+$/, '')
+    const tail = row.summary ? headlineSentence(clipWords(row.summary, 150)) : ''
+    paragraphs.push(`${title}${row.source ? ` — ${row.source}.` : '.'}${tail ? ` ${tail}` : ''}`)
   }
   if (places.length) {
-    parts.push(`High-risk activity is concentrated around ${places.slice(0, 4).join(', ')}${agg.high_risk_count ? `, with ${agg.high_risk_count} item${agg.high_risk_count === 1 ? '' : 's'} scored 4 or 5` : ''}.`)
-  } else if (agg.high_risk_count) {
-    parts.push(`${agg.high_risk_count} item${agg.high_risk_count === 1 ? '' : 's'} scored 4 or 5 above the ${agg.average_score}/5 item average.`)
+    paragraphs.push(`Places to watch: ${places.slice(0, 4).join(', ')}.`)
   }
-  const narrative = parts.join('\n\n')
+  const bullets = highlights.slice(0, 4).map((row) => {
+    const meta = [row.source, row.risk_score >= 4 ? `risk ${row.risk_score}/5` : ''].filter(Boolean).join(', ')
+    return `${headlineSentence(row.title)}${meta ? ` (${meta})` : ''}`
+  })
+  const narrative = paragraphs.join('\n\n')
   return {
     summary: narrative,
     narrative,
@@ -390,7 +448,8 @@ function fallbackSummaryFromTitles(articles) {
 async function relevantWebContext(prioritized) {
   const queries = []
   const queryTokens = new Map()
-  for (const item of prioritized.slice(0, 5)) {
+  const webItems = prioritized.filter((row) => !isLowSignal(row))
+  for (const item of (webItems.length ? webItems : prioritized).slice(0, 4)) {
     const clean = cleanText(item.title, 180)
     if (!clean) continue
     const keywords = wordsOf(clean).filter((word) => word.length >= 4)
@@ -410,10 +469,10 @@ async function relevantWebContext(prioritized) {
     if (queries.some((row) => row.key === key)) continue
     queries.push({ key, query: text })
     queryTokens.set(key, new Set([...keywords, ...placeWords]))
-    if (queries.length >= 3) break
+    if (queries.length >= 2) break
   }
   if (!queries.length) return { queries: [], results: [] }
-  const settled = await Promise.allSettled(queries.map((row) => web.searchWeb(row.query, { limit: 4, pageLimit: 1 })))
+  const settled = await Promise.allSettled(queries.map((row) => web.searchWeb(row.query, { limit: 3, pageLimit: 1 })))
   const results = []
   const seen = new Set()
   for (let i = 0; i < settled.length; i += 1) {
@@ -423,17 +482,19 @@ async function relevantWebContext(prioritized) {
     for (const row of result.value?.results || []) {
       if (!row?.url || seen.has(row.url)) continue
       const text = `${row.title || ''} ${row.snippet || scrubTop(row.text)}`.toLowerCase()
+      if (LOW_SIGNAL_TITLE.test(String(row.title || ''))) continue
+      if (/(facebook|instagram|twitter|x\.com|tiktok|reddit|moomoo|seekingalpha|benzinga)/i.test(String(row.url || ''))) continue
       const rowTokens = new Set(wordsOf(text))
       let overlap = 0
       for (const token of tokens) {
         if (rowTokens.has(token)) overlap += 1
       }
-      if (overlap < 1) continue
+      if (overlap < 2) continue
       seen.add(row.url)
       results.push(row)
-      if (results.length >= 4) break
+      if (results.length >= 2) break
     }
-    if (results.length >= 4) break
+    if (results.length >= 2) break
   }
   return { queries: queries.map((row) => row.query), results }
 }
@@ -442,61 +503,30 @@ function scrubTop(value) {
   return String(value || '').slice(0, 600)
 }
 
-const PROMPT_PREFIX = `You are ThielBot, writing "ThielBot's Threat Summary" for the Good Palantir dashboard. Use the following articles from the last 24 hours.
+const PROMPT_PREFIX = `You are ThielBot, the senior intelligence analyst writing "ThielBot's Threat Summary" for the Good Palantir dashboard. Use only the articles below from the last 24 hours.
 
-Each article includes a Risk score (1–5). Weight HIGH and CRITICAL items (4–5) heavily — they must dominate the narrative. Mention specific places, actors, and numbers when present. Do NOT write a generic overview that could fit any day.
+What matters:
+- Lead with what actually happened: strikes, military movements, attacks, disasters, sanctions, elections, infrastructure, cyber incidents and diplomacy. Name the actors, places and numbers the articles give.
+- Synthesize across sources and say why it matters. Do not copy headlines, do not list articles, and do not write about the media, bias, this prompt, your scoring or how you were trained.
+- High-risk items (4–5) dominate. Items scored 1–2 are background only; ignore stock charts, product news, opinion columns and social chatter unless they are clearly the day's top story.
+- Never invent facts, numbers or quotes. If the articles disagree, say so plainly. Omit any section that has no real development; never leave filler such as "no developments".
 
-Your main job: Write a short dissertation-style brief. Do NOT just list or regurgitate headlines. Combine and synthesize headline information into an actual analytical summary: connect events across sources, explain causes and consequences, and state why it matters. Write in clear, direct prose (like an intelligence or policy brief), not as a list of headlines.
-
-Structure your Daily Summary into these sections (include only sections that have relevant content):
-
-Middle East: Developments in the Middle East (Israel, Iran, Gulf, Levant, Yemen, etc.).
-
-USA: Domestic and foreign-policy developments in the United States.
-
-Asia: Developments in East Asia, Southeast Asia, South Asia, and the Pacific.
-
-Economics: Markets, energy, supply chains, sanctions, and economic implications of geopolitical events.
-
-Russia/Ukraine: Russia, Ukraine, and related European security developments.
-
-General Developments: Other major geopolitical, military, or intelligence developments that do not fit the above.
-
-For each section write 1–3 sentences that synthesize the news (do not simply repeat headlines). If a section has no relevant content, omit it.
-
-Output format (use these exact section labels):
-
+Output format (use these exact labels):
 Daily Summary:
-
-Middle East:
-[1–3 sentences synthesizing relevant headlines.]
-
-USA:
-[1–3 sentences synthesizing relevant headlines.]
-
-Asia:
-[1–3 sentences synthesizing relevant headlines.]
-
-Economics:
-[1–3 sentences synthesizing relevant headlines.]
-
-Russia/Ukraine:
-[1–3 sentences synthesizing relevant headlines.]
-
-General Developments:
-[1–3 sentences synthesizing relevant headlines.]
+<2–4 sentences on the most consequential developments and why they matter.>
+<Section — Middle East / USA / Asia / Europe / Russia/Ukraine / Economics / General Developments>: <1–2 sentences, only for sections with a real development.>
 
 Threat Summary:
-- 3 to 5 short bullet points (optional; only the most critical follow-ups). Prefer items scored 4–5.
+- 2–4 short bullets naming concrete follow-ups and what to watch next. Prefer risk 4–5 items.
 
 Threat Level:
-Return one of: LOW, ELEVATED, HIGH, CRITICAL, and a numeric value from 1-5.
-Do not use the word Guarded. A routine day is a number near the item average, not a new label.
-Bias the level toward the highest-weighted article scores (many 4–5s ⇒ HIGH/CRITICAL).
-Say what is new compared with the recent score baseline. Do not paste headlines.
-When the Additional context carries the Doomsday Clock, mention it once as annual context with its date, not as a daily score.
-When it carries economy indicators, use them in the Economics section without inventing values.
-When online search results are present, use them as additional context and cite them like [W1], [W2].
+Return one of LOW, ELEVATED, HIGH, CRITICAL and a numeric value 1–5. Never use the word Guarded.
+Bias the level toward the highest-weight evidence: many 4–5 items ⇒ HIGH or CRITICAL; a routine day stays near the item average. Compare with the score sheet when one is supplied.
+
+Additional context rules:
+- Mention the Doomsday Clock once as annual context with its date, never as a daily score.
+- Use economy figures only when supplied; never invent values.
+- Cite online search results as [W1], [W2] only when they directly support a sentence, and ignore unrelated hits.
 
 Articles:
 
@@ -515,7 +545,8 @@ async function getThreatSummary() {
   const clustered = clusterArticles(articles)
   const prioritized = prioritizeForPrompt(clustered)
   const sources = [...new Set(prioritized.map((a) => a.source))].slice(0, 20)
-  const scoreAgg = aggregateThreatFromScores(prioritized)
+  const signalArticles = prioritized.filter((item) => !isLowSignal(item))
+  const scoreAgg = aggregateThreatFromScores(signalArticles.length ? signalArticles : prioritized)
 
   if (prioritized.length === 0) {
     let doom = null
@@ -571,7 +602,10 @@ async function getThreatSummary() {
     keywordTagHint = kt.formatTagsForPrompt(25)
   } catch (_) { /* optional */ }
 
-  const inputText = buildInputFromArticles(prioritized)
+  const promptArticles = signalArticles.length >= 8
+    ? prioritized.filter((item) => !isLowSignal(item))
+    : prioritized
+  const inputText = buildInputFromArticles(promptArticles.slice(0, MAX_ARTICLES_FOR_PROMPT))
   const sheet = sheetSummary()
   const sheetHint = sheet.count
     ? `\nScore sheet from the last 3 days: ${sheet.count} records, average ${sheet.average}/5. Compare today with that norm. Do not restate headlines.\n`
@@ -676,10 +710,7 @@ async function getThreatSummary() {
       high_risk_count: scoreAgg.high_risk_count,
       scored_items: scoreAgg.scored_items,
       keyword_tags: keywordTags.slice(0, 20),
-      top_risks: prioritized
-        .filter((a) => (a.risk_score || 1) >= HIGH_RISK_MIN)
-        .slice(0, 5)
-        .map((a) => ({ title: a.title, risk_score: a.risk_score, source: a.source })),
+      top_risks: topRisksFrom(prioritized),
       timestamp: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       method: 'model',
@@ -702,10 +733,7 @@ async function getThreatSummary() {
     high_risk_count: fallback.high_risk_count ?? scoreAgg.high_risk_count,
     scored_items: scoreAgg.scored_items,
     keyword_tags: keywordTags.slice(0, 20),
-    top_risks: prioritized
-      .filter((a) => (a.risk_score || 1) >= HIGH_RISK_MIN)
-      .slice(0, 5)
-      .map((a) => ({ title: a.title, risk_score: a.risk_score, source: a.source })),
+    top_risks: topRisksFrom(prioritized),
     timestamp: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     method: 'digest',

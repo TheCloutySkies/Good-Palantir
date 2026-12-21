@@ -79,7 +79,7 @@ async function callOllama(prompt, { timeoutMs = OLLAMA_TIMEOUT_MS, maxTokens = 1
   }
 }
 
-async function callGroq(prompt, { model = GROQ_MODEL, timeoutMs = GROQ_TIMEOUT_MS, maxTokens = 1024 } = {}) {
+async function callGroq(prompt, { model = GROQ_MODEL, timeoutMs = GROQ_TIMEOUT_MS, maxTokens = 1024, temperature = 0.2 } = {}) {
   if (!GROQ_API_KEY) return null
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
@@ -94,7 +94,7 @@ async function callGroq(prompt, { model = GROQ_MODEL, timeoutMs = GROQ_TIMEOUT_M
         model,
         messages: [{ role: 'user', content: prompt }],
         max_tokens: maxTokens,
-        temperature: 0.2,
+        temperature,
       }),
       signal: controller.signal,
     })
@@ -144,13 +144,13 @@ async function callThreatModel(prompt) {
   if (genkitText) return genkitText
   if (!GROQ_API_KEY) return callOllama(prompt)
   if (!canCallThreat()) return null
-  const primary = await callGroq(prompt, { model: GROQ_MODEL })
+  const primary = await callGroq(prompt, { model: GROQ_MODEL, temperature: 0.1 })
   if (primary) {
     recordThreatCall()
     return primary
   }
   if (!canCallThreat()) return null
-  const backup = await callGroq(prompt, { model: GROQ_BACKUP_MODEL })
+  const backup = await callGroq(prompt, { model: GROQ_BACKUP_MODEL, temperature: 0.1 })
   if (backup) {
     recordThreatCall()
     return backup
@@ -244,7 +244,7 @@ async function streamGroq(prompt, { model = GROQ_MODEL, maxTokens = 700, onToken
         model,
         messages: [{ role: 'user', content: prompt }],
         max_tokens: maxTokens,
-        temperature: 0.2,
+        temperature,
         stream: true,
       }),
       signal: controller.signal,
