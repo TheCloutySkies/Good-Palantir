@@ -254,6 +254,10 @@ function run815FeedsBatch(force = false) {
         const api = require('./routes/api')
         if (typeof api.invalidateHomeBootstrapCache === 'function') api.invalidateHomeBootstrapCache()
       } catch (_) { /* optional */ }
+      // The 15:00 ET batch also saves today's desk index as the day's backlog.
+      try {
+        require('./services/cloudCache').saveDailyBacklog(force).catch(() => null)
+      } catch (_) { /* optional */ }
       return true
     })
     .catch((e) => {
@@ -378,7 +382,7 @@ const COLLECTOR_MODE = String(process.env.SNAPSHOT_COLLECTOR || '') === '1'
 const SCHEDULERS_DISABLED = COLLECTOR_MODE
   || String(process.env.DISABLE_SCHEDULERS || '') === '1'
 
-const server = app.listen(COLLECTOR_MODE ? 0 : PORT, () => {
+const server = app.listen(COLLECTOR_MODE ? 0 : PORT, async () => {
   const actualPort = server.address()?.port
   console.log(`Situational Awareness API running on http://localhost:${actualPort}`)
   try {
@@ -398,13 +402,43 @@ const server = app.listen(COLLECTOR_MODE ? 0 : PORT, () => {
     return
   }
 
+  // The 15 minute Firebase cache (and the 15:00 ET backlog) run in both modes:
+  // they only read this instance's data root and write to Firebase.
+  try {
+    const cloudCache = require('./services/cloudCache')
+    cloudCache.startCloudCache()
+    const backlogTick = () => {
+      cloudCache.saveDailyBacklog().catch((err) => console.warn('[backlog]', err.message))
+    }
+    setTimeout(backlogTick, 45000)
+    setInterval(backlogTick, 5 * 60 * 1000)
+  } catch (err) {
+    console.warn('[cloud-cache] start:', err.message)
+  }
+
   if (SCHEDULERS_DISABLED) {
-    // Seed from the published snapshot, then serve. No upstream jobs run here.
+    // Seed from the Firebase cache (or the published snapshot), then serve.
+    // No upstream jobs run here.
     const snapshotSeed = require('./services/snapshotSeed')
     seedFromSnapshot(snapshotSeed).finally(() => {
       console.log('[boot] DISABLE_SCHEDULERS=1: scheduled jobs skipped')
     })
     return
+  }
+
+  // Seed from the 15 minute Firebase cache, or the hourly snapshot, before the
+  // last-good load: a restarted instance answers with real data, not a blank
+  // read while catch-up jobs are still to run.
+  if (String(process.env.BOOT_SEED || '1') !== '0') {
+    try {
+      const snapshotSeed = require('./services/snapshotSeed')
+      await Promise.race([
+        seedFromSnapshot(snapshotSeed),
+        new Promise((resolve) => setTimeout(resolve, 15000)),
+      ])
+    } catch (err) {
+      console.warn('[boot] seed:', err.message)
+    }
   }
 
   // Load disk/memory last-good immediately so first requests are not blank

@@ -285,7 +285,7 @@ function facetOf(records, field) {
  * so a caller with cheaper data (the collector's own fetch, or a test) can pass it
  * and skip the work of fetching them again.
  */
-async function build({ home = null, entities = null } = {}) {
+async function build({ home = null, entities = null, includeBacklog = true } = {}) {
   let payload = home
   if (!payload) {
     try {
@@ -318,14 +318,60 @@ async function build({ home = null, entities = null } = {}) {
     if ((!existing.source || existing.source === 'press') && item.source) existing.source = item.source
   }
 
-  const records = attachMentions(
+  const today = attachMentions(
     [...merged.values()].sort((a, b) => (b.t || 0) - (a.t || 0)),
     entityRecords,
   )
 
+  // The daily backlog keeps earlier days searchable: today's rows win when the
+  // same id appears in both, and the rest of the backlog fills in around them.
+  let records = today
+  let backlogDays = 0
+  if (includeBacklog) {
+    try {
+      const cloudCache = require('./cloudCache')
+      const backlog = await cloudCache.loadBacklogRows()
+      const rowsByDay = Array.isArray(backlog?.rows) ? backlog.rows : []
+      backlogDays = Number(backlog?.days) || 0
+      if (rowsByDay.length) {
+        const byId = new Map()
+        for (const row of rowsByDay) {
+          if (!row?.id || !row?.title) continue
+          byId.set(String(row.id), {
+            id: String(row.id),
+            kind: KIND_IDS.has(row.kind) ? row.kind : 'document',
+            title: String(row.title).slice(0, 180),
+            summary: String(row.summary || '').slice(0, 320),
+            source: String(row.source || '').slice(0, 80),
+            sourceId: row.sourceId ? String(row.sourceId).slice(0, 120) : null,
+            url: row.url ? String(row.url).slice(0, 600) : null,
+            lat: num(row.lat),
+            lon: num(row.lon),
+            t: num(row.t),
+            tags: (Array.isArray(row.tags) ? row.tags : []).filter(Boolean).slice(0, 8).map((tag) => String(tag).slice(0, 24)),
+            risk: num(row.risk),
+            riskLabel: row.riskLabel ? String(row.riskLabel).slice(0, 12) : null,
+            confidence: Math.min(1, Math.max(0, num(row.confidence, 0.6))),
+            theater: row.theater || 'global',
+            theaterFrom: row.theaterFrom || 'published',
+            theaterBecause: row.theaterBecause ? String(row.theaterBecause).slice(0, 60) : null,
+            topic: row.topic || 'general',
+            canonicalKey: String(row.canonicalKey || row.id).slice(0, 160),
+            mentions: (Array.isArray(row.mentions) ? row.mentions : []).slice(0, 6),
+            fromBacklog: true,
+          })
+        }
+        for (const row of today) byId.set(String(row.id), row)
+        records = [...byId.values()].sort((a, b) => (b.t || 0) - (a.t || 0))
+      }
+    } catch (err) {
+      console.warn('[deskIndex] backlog:', err.message)
+    }
+  }
+
   const tokens = {}
   for (const row of records) {
-    for (const token of tokensOf(`${row.title} ${row.tags.join(' ')}`)) {
+    for (const token of tokensOf(`${row.title} ${(Array.isArray(row.tags) ? row.tags : []).join(' ')}`)) {
       if (!tokens[token]) tokens[token] = []
       if (tokens[token].length < 40) tokens[token].push(row.id)
     }
@@ -334,6 +380,9 @@ async function build({ home = null, entities = null } = {}) {
   return {
     builtAt: new Date().toISOString(),
     records,
+    todayCount: today.length,
+    backlogDays,
+    backlogCount: Math.max(0, records.length - today.length),
     canonical: Object.fromEntries(records.map((row) => [row.canonicalKey, row.id])),
     tokens,
     facets: {
@@ -356,7 +405,17 @@ const CACHE_MS = 10 * 60 * 1000
  * The build the API answers from, rebuilt when it is older than ten minutes.
  * Callers that arrive during a rebuild share it rather than starting a second one.
  */
-async function getIndex({ force = false } = {}) {
+async function getIndex({ force = false, includeBacklog = true } = {}) {
+  if (!includeBacklog) {
+    // The backlog saver wants today's own build: the backlog is merged on read,
+    // so today's rows are never written into the backlog twice.
+    try {
+      return await build({ includeBacklog: false })
+    } catch (err) {
+      console.warn('[deskIndex] build:', err.message)
+      return EMPTY_INDEX
+    }
+  }
   if (!force && cached.index && Date.now() - cached.at < CACHE_MS) return cached.index
   if (!pending) {
     pending = (async () => {

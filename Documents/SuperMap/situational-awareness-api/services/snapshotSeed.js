@@ -157,6 +157,15 @@ async function seedOnBoot() {
     status = { ...status, seeded: false, error: 'disabled (SNAPSHOT_SEED=0)' }
     return status
   }
+  // The 15 minute Firebase cache is tiny and newer than the hourly tarball, so
+  // a restarted or woken instance reads it first. The tarball stays the backup.
+  try {
+    const cloudCache = require('./cloudCache')
+    const fromCloud = await cloudCache.seedFromCloud()
+    if (fromCloud) return status
+  } catch (err) {
+    console.warn('[snapshotSeed] cloud cache:', err.message)
+  }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'supermap-seed-'))
   try {
     const file = await downloadTarball(tmp)

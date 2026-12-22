@@ -864,6 +864,28 @@ router.get('/threat-summary', async (req, res) => {
 
 /** DEFCON level from defconlevel.com (OSINT estimate). Cached 30 min. */
 const DEFCONLEVEL_URL = 'https://www.defconlevel.com/current-level'
+/**
+ * Cache health: whether the 15 minute Firebase cache and the daily backlog are
+ * wired, how big the last bundle was and when the last day was saved. No secrets.
+ */
+router.get('/cache-status', async (_req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const out = { ok: true }
+  try {
+    const cloudCache = require('../services/cloudCache')
+    out.cloudCache = cloudCache.status()
+  } catch (err) {
+    out.cloudCache = { error: err.message }
+  }
+  try {
+    const snapshotSeed = require('../services/snapshotSeed')
+    out.snapshotSeed = snapshotSeed.getSeedStatus()
+  } catch (err) {
+    out.snapshotSeed = { error: err.message }
+  }
+  return res.json(out)
+})
+
 router.get('/defcon', async (_req, res) => {
   setHomeCacheHeaders(res)
   const cacheKey = 'defcon'
